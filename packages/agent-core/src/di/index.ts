@@ -19,3 +19,8 @@ export { InstantiationService } from './instantiationService';
 export { Disposable } from './lifecycle';
 export type { IDisposable } from './lifecycle';
 export { CyclicDependencyError } from './errors';
+export {
+  registerSingleton,
+  getSingletonServiceDescriptors,
+  _clearRegistryForTests,
+} from './extensions';

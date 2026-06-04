@@ -14,7 +14,7 @@ export class ServiceCollection {
 
   constructor(
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    ...entries: Array<[ServiceIdentifier<any>, SyncDescriptor<any> | any]>
+    ...entries: ReadonlyArray<readonly [ServiceIdentifier<any>, SyncDescriptor<any> | any]>
   ) {
     for (const [id, value] of entries) {
       this._entries.set(id, value);

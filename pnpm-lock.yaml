@@ -431,6 +431,18 @@ importers:
         specifier: ^4.1.4
         version: 4.1.4
 
+  packages/protocol:
+    dependencies:
+      '@moonshot-ai/kimi-code-sdk':
+        specifier: workspace:^
+        version: link:../node-sdk
+      ulid:
+        specifier: ^3.0.1
+        version: 3.0.2
+      zod:
+        specifier: 'catalog:'
+        version: 4.3.6
+
   packages/telemetry: {}
 
 packages:

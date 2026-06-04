@@ -1,0 +1,12 @@
+/**
+ * `@moonshot-ai/protocol` — daemon REST + WS wire protocol.
+ *
+ * Exports Zod schemas + TS types for envelopes, error codes, pagination,
+ * time normalization, request_id helpers, WS control messages, and re-exports
+ * event / approval / question types from `@moonshot-ai/kimi-code-sdk`.
+ *
+ * Wire format: see `/Users/moonshot/Projects/.code-workspace/kimi-code-plan/2026.06.04-daemon-di`
+ * (PLAN.md / REST.md / WS.md / SCHEMAS.md).
+ */
+export * from './envelope';
+export * from './error-codes';

@@ -44,7 +44,7 @@ import type { DaemonEventBus } from './event-bus.js';
 import type { ILogger } from './logger.js';
 import type { IRestGateway } from './rest-gateway.js';
 import type { ISessionClientsService } from './session-clients.js';
-import { WsConnection } from '../ws/connection.js';
+import { WsConnection, type AbortHandler } from '../ws/connection.js';
 
 /** WS endpoint path. WS.md §1.1. */
 export const WS_PATH = '/v1/ws';
@@ -52,6 +52,12 @@ export const WS_PATH = '/v1/ws';
 export interface IWSGateway {
   /** Number of currently-attached WS connections. */
   readonly size: number;
+  /**
+   * W7.3: attach an abort handler so future WS connections can dispatch
+   * `abort` control messages through it. Has no effect on already-attached
+   * connections (they captured their handler at construction).
+   */
+  setAbortHandler(handler: AbortHandler): void;
 }
 
 // eslint-disable-next-line @typescript-eslint/no-redeclare
@@ -73,6 +79,7 @@ export class WSGateway extends Disposable implements IWSGateway {
   private readonly wss: WebSocketServer;
   private readonly upgradeListener: (req: IncomingMessage, sock: Socket, head: Buffer) => void;
   private readonly server: HttpServer;
+  private abortHandler: AbortHandler | undefined;
   private detached = false;
 
   constructor(
@@ -89,6 +96,10 @@ export class WSGateway extends Disposable implements IWSGateway {
     this.upgradeListener = (req, sock, head) => this.onUpgrade(req, sock, head);
     this.server.on('upgrade', this.upgradeListener);
     this.logger.debug({ path: WS_PATH }, 'ws gateway attached upgrade listener');
+  }
+
+  setAbortHandler(handler: AbortHandler): void {
+    this.abortHandler = handler;
   }
 
   private onUpgrade(req: IncomingMessage, socket: Socket, head: Buffer): void {
@@ -109,9 +120,14 @@ export class WSGateway extends Disposable implements IWSGateway {
       logger: this.logger,
       sessionClients: this.sessionClients,
       eventBus: this.eventBus,
-      pingIntervalMs: this.options.pingIntervalMs,
-      pongTimeoutMs: this.options.pongTimeoutMs,
-      serverId: this.options.serverId,
+      ...(this.abortHandler !== undefined ? { abortHandler: this.abortHandler } : {}),
+      ...(this.options.pingIntervalMs !== undefined
+        ? { pingIntervalMs: this.options.pingIntervalMs }
+        : {}),
+      ...(this.options.pongTimeoutMs !== undefined
+        ? { pongTimeoutMs: this.options.pongTimeoutMs }
+        : {}),
+      ...(this.options.serverId !== undefined ? { serverId: this.options.serverId } : {}),
     });
     this.registry.add(conn);
     socket.on('close', () => this.registry.remove(conn.id));

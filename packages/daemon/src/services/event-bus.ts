@@ -198,6 +198,15 @@ export class DaemonEventBus extends Disposable implements IEventBus {
     return { events, resyncRequired: false, currentSeq: state.seq };
   }
 
+  /**
+   * Highest dispatched `seq` for the session (0 if never published).
+   * Public companion to `_currentSeqForTest` — used by the WS abort handler
+   * to populate `at_seq` in the idempotent-abort ack (W7.3).
+   */
+  currentSeq(sid: string): number {
+    return this._sessions.get(sid)?.seq ?? 0;
+  }
+
   /** Test helper — current seq for a session (0 if never published). */
   _currentSeqForTest(sid: string): number {
     return this._sessions.get(sid)?.seq ?? 0;

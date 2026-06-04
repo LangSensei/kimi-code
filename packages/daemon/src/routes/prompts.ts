@@ -60,11 +60,6 @@ const sessionIdParamSchema = z.object({
   session_id: z.string().min(1),
 });
 
-const promptIdParamSchema = z.object({
-  session_id: z.string().min(1),
-  prompt_id: z.string().min(1),
-});
-
 // --- Registration -----------------------------------------------------------
 
 export function registerPromptsRoutes(
@@ -95,21 +90,38 @@ export function registerPromptsRoutes(
   );
 
   // POST /v1/sessions/{session_id}/prompts/{prompt_id}:abort ---------------
-  // Fastify's path syntax doesn't recognize `:abort` as a literal action
-  // suffix; we register the raw URL pattern. The `:` is allowed in path
-  // segments. Express-style param markers (`:session_id`) and the literal
-  // tail (`:abort`) coexist when the `:` in the suffix is NOT followed by
-  // a path-segment character — but Fastify is stricter, so we use a regex-
-  // like pattern.
+  // Fastify's path syntax doesn't allow a literal `:abort` suffix on a
+  // colon-prefixed param (`:prompt_id:abort` parses ambiguously). REST.md
+  // §3.5 specifies the action-suffix syntax `{prompt_id}:abort`. We register
+  // the route by capturing the tail segment (`:tail`) and verifying it ends
+  // with `:abort`; the actual prompt id is the leading portion.
   app.post(
-    '/v1/sessions/:session_id/prompts/:prompt_id::abort',
-    { preHandler: [validateParams(promptIdParamSchema)] },
+    '/v1/sessions/:session_id/prompts/:tail',
+    { preHandler: [] },
     async (req, reply) => {
       try {
-        const { session_id, prompt_id } = req.params as {
+        const { session_id, tail } = req.params as {
           session_id: string;
-          prompt_id: string;
+          tail: string;
         };
+        const idx = tail.lastIndexOf(':');
+        if (idx <= 0 || tail.slice(idx + 1) !== 'abort') {
+          reply.send(
+            errEnvelope(
+              ErrorCode.VALIDATION_FAILED,
+              `unsupported action: ${tail}`,
+              req.id,
+            ),
+          );
+          return;
+        }
+        const prompt_id = tail.slice(0, idx);
+        if (!session_id || !prompt_id) {
+          reply.send(
+            errEnvelope(ErrorCode.VALIDATION_FAILED, 'invalid path params', req.id),
+          );
+          return;
+        }
         const result = await ix.invokeFunction((a) =>
           a.get(IPromptService).abort(session_id, prompt_id),
         );

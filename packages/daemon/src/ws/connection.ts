@@ -1,5 +1,6 @@
 /**
- * `WsConnection` (W5.1 / P0.15) — per-socket WS state holder.
+ * `WsConnection` (W5.1 / P0.15, extended W7.3 / P1.4b for `abort` handling) —
+ * per-socket WS state holder.
  *
  * One instance per upgraded HTTP request. Owns:
  *   - The raw `ws.WebSocket`.
@@ -19,6 +20,9 @@
  * (wiring `ISessionClientsService` registration).
  * **W5.3** extends `client_hello` to parse `last_seq_by_session` and replay
  * buffered events or send `resync_required`.
+ * **W7.3** extends `abort` to dispatch through the same handler the REST
+ * fallback route uses (`IPromptService.abort`). See WS.md §3.4 for the ack
+ * shape — idempotent calls return `code: 0, payload.aborted: false`.
  *
  * Anti-corruption: WS schemas come from `@moonshot-ai/protocol` (Zod-validated
  * on the inbound path per PLAN D3). The daemon never imports directly from
@@ -29,7 +33,9 @@ import type { RawData, WebSocket } from 'ws';
 import { ulid } from 'ulid';
 
 import {
+  ErrorCode,
   clientControlMessageSchema,
+  type AbortMessage,
   type ClientHelloMessage,
   type SubscribeMessage,
   type UnsubscribeMessage,
@@ -68,6 +74,30 @@ export interface BufferReplaySource {
   };
 }
 
+/**
+ * Abort handler — implemented in production by `IPromptService.abort` (via
+ * the route layer's accessor pattern). The structural interface lets the
+ * WS connection share the exact REST handler without importing the daemon's
+ * full DI graph from this file (which is wired below `services/`).
+ *
+ * The handler returns the same shape the REST endpoint emits on success
+ * (`{aborted: true, at_seq?}`). On idempotent / already-completed calls it
+ * throws `PromptAlreadyCompletedError`; the WS adapter translates that to
+ * `{aborted: false}` per WS.md §3.4 (NOT the REST 40903 — different
+ * convention: WS uses `code: 0, payload.aborted: false` for idempotent).
+ */
+export interface AbortHandler {
+  abort(
+    sessionId: string,
+    promptId: string,
+  ): Promise<{ aborted: boolean; at_seq?: number }>;
+  /**
+   * Per-session current seq, used to populate `at_seq` in the WS abort ack
+   * when the underlying abort is idempotent (no abort RPC actually fires).
+   */
+  currentSeq(sessionId: string): number;
+}
+
 export interface WsConnectionOptions {
   socket: WebSocket;
   logger: ILogger;
@@ -75,6 +105,8 @@ export interface WsConnectionOptions {
   sessionClients: ISessionClientsService;
   /** Ring-buffer replay source — `DaemonEventBus` in prod, stub in tests (W5.3). */
   eventBus: BufferReplaySource;
+  /** Abort handler — `IPromptService.abort` in prod, stub in tests (W7.3). */
+  abortHandler?: AbortHandler;
   /** Server ID echoed in `server_hello.payload.server_id` (defaults to a fresh ULID). */
   serverId?: string;
   /** ms between server pings. Default 30_000 (WS.md §1.3). */
@@ -106,6 +138,7 @@ export class WsConnection {
   private readonly logger: ILogger;
   private readonly sessionClients: ISessionClientsService;
   private readonly eventBus: BufferReplaySource;
+  private readonly abortHandler: AbortHandler | undefined;
   private readonly pingIntervalMs: number;
   private readonly pongTimeoutMs: number;
   private readonly maxEventBufferSize: number;
@@ -121,6 +154,7 @@ export class WsConnection {
     this.logger = opts.logger.child({ connId: this.id });
     this.sessionClients = opts.sessionClients;
     this.eventBus = opts.eventBus;
+    this.abortHandler = opts.abortHandler;
     this.pingIntervalMs = opts.pingIntervalMs ?? DEFAULT_PING_INTERVAL_MS;
     this.pongTimeoutMs = opts.pongTimeoutMs ?? DEFAULT_PONG_TIMEOUT_MS;
     this.maxEventBufferSize = opts.maxEventBufferSize ?? DEFAULT_MAX_EVENT_BUFFER;
@@ -171,9 +205,11 @@ export class WsConnection {
         this.onUnsubscribe(msg);
         break;
       case 'abort':
+        this.onAbort(msg);
+        break;
       case 'watch_fs_add':
       case 'watch_fs_remove':
-        // Later phases (Chain 4 abort, W12 watch_fs).
+        // Later phases (W12 watch_fs).
         this.logger.debug({ type: msg.type }, 'control type accepted but not yet handled');
         break;
       default: {
@@ -287,6 +323,83 @@ export class WsConnection {
         resync_required: [],
       }),
     );
+  }
+
+  /**
+   * W7.3: dispatch a WS `abort` control message through the same handler the
+   * REST `POST /v1/sessions/{sid}/prompts/{pid}:abort` route uses
+   * (`IPromptService.abort` via the daemon's accessor). Idempotent calls
+   * (already-completed prompt) return `code: 0, payload.aborted: false`
+   * per WS.md §3.4 — NOT the REST 40903; different convention to avoid the
+   * UI churn of treating idempotent success as an error.
+   *
+   * Errors map:
+   *   - PromptAlreadyCompletedError  → `code: 0, aborted: false, at_seq` (idempotent)
+   *   - PromptNotFoundError          → `code: 40402 prompt.not_found`
+   *   - SessionNotFoundError         → `code: 40401 session.not_found`
+   *   - other                        → `code: 50001 internal`
+   *
+   * If no abort handler is wired (test stub without one), reply with a
+   * 50001 ack so the protocol contract stays observable.
+   */
+  private onAbort(msg: AbortMessage): void {
+    const { session_id, prompt_id } = msg.payload;
+    if (this.abortHandler === undefined) {
+      this.send(
+        buildAck(msg.id, ErrorCode.INTERNAL_ERROR, 'abort handler not wired', {}),
+      );
+      return;
+    }
+    void this.abortHandler
+      .abort(session_id, prompt_id)
+      .then((result) => {
+        this.send(
+          buildAck(msg.id, 0, 'success', {
+            aborted: result.aborted,
+            ...(result.at_seq !== undefined ? { at_seq: result.at_seq } : {}),
+          }),
+        );
+      })
+      .catch((err: unknown) => {
+        if (
+          typeof err === 'object' &&
+          err !== null &&
+          'name' in err &&
+          (err as { name: string }).name === 'PromptAlreadyCompletedError'
+        ) {
+          const at_seq = this.abortHandler!.currentSeq(session_id);
+          this.send(
+            buildAck(msg.id, 0, 'success', { aborted: false, at_seq }),
+          );
+          return;
+        }
+        if (
+          typeof err === 'object' &&
+          err !== null &&
+          'name' in err &&
+          (err as { name: string }).name === 'PromptNotFoundError'
+        ) {
+          this.send(
+            buildAck(msg.id, ErrorCode.PROMPT_NOT_FOUND, 'prompt not found', {}),
+          );
+          return;
+        }
+        if (
+          typeof err === 'object' &&
+          err !== null &&
+          'name' in err &&
+          (err as { name: string }).name === 'SessionNotFoundError'
+        ) {
+          this.send(
+            buildAck(msg.id, ErrorCode.SESSION_NOT_FOUND, 'session not found', {}),
+          );
+          return;
+        }
+        this.logger.warn({ err: String(err) }, 'ws abort handler error');
+        this.send(
+          buildAck(msg.id, ErrorCode.INTERNAL_ERROR, 'abort failed', {}),
+        );
+      });
   }
 
   /** Idempotent subscribe — registers both locally and in `ISessionClientsService`. */

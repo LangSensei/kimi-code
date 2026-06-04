@@ -299,6 +299,16 @@ export async function startDaemon(opts: DaemonStartOptions): Promise<RunningDaem
       // invoked once the bus tears down).
       (eventBus as DaemonEventBus).addObserver(promptService);
 
+      // W7.3 — wire the WS abort handler. Both REST and WS abort go through
+      // `IPromptService.abort`; the WS connection needs an `AbortHandler`
+      // adapter exposing `abort()` + `currentSeq()` so it can populate the
+      // ack `at_seq` on idempotent calls. We compose one in-place.
+      const wsGw = a.get(IWSGateway);
+      wsGw.setAbortHandler({
+        abort: (sid, pid) => promptService.abort(sid, pid),
+        currentSeq: (sid) => (eventBus as DaemonEventBus).currentSeq(sid),
+      });
+
       return built;
     });
   } catch (err) {

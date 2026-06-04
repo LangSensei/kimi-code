@@ -43,6 +43,10 @@ import { DaemonApprovalBroker } from './services/approval-broker.js';
 import { ConnectionRegistry, IConnectionRegistry } from './services/connection-registry.js';
 import { DaemonEventBus } from './services/event-bus.js';
 import { FsServiceImpl, IFsService } from './services/fs-service.js';
+import {
+  FsSearchServiceImpl,
+  IFsSearchService,
+} from './services/fs-search.js';
 import { ILogger, PinoLogger } from './services/logger.js';
 import { DaemonQuestionBroker } from './services/question-broker.js';
 import { FastifyRestGateway, IRestGateway } from './services/rest-gateway.js';
@@ -389,6 +393,19 @@ export async function startDaemon(opts: DaemonStartOptions): Promise<RunningDaem
       const fsService = ix.createInstance(FsServiceImpl, a.get(ISessionService));
       services.set(IFsService, fsService);
       a.get(IFsService);
+
+      // W11 / Chain 11 — IFsSearchService. DAEMON-OWN like IFsService.
+      // Depends on ISessionService (for cwd) + ILogger (for the
+      // one-shot "rg missing" warning). Inserted AFTER IFsService so
+      // reverse-dispose runs IFsSearchService FIRST among the W11
+      // additions, then IFsService, then ISessionService.
+      const fsSearchService = ix.createInstance(
+        FsSearchServiceImpl,
+        a.get(ISessionService),
+        a.get(ILogger),
+      );
+      services.set(IFsSearchService, fsSearchService);
+      a.get(IFsSearchService);
 
       return built;
     });

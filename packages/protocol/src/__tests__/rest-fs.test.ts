@@ -5,12 +5,19 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  fsDownloadParamsSchema,
+  fsGitStatusRequestSchema,
+  fsGitStatusResponseSchema,
+  fsGrepRequestSchema,
+  fsGrepResponseSchema,
   fsListManyRequestSchema,
   fsListManyResponseSchema,
   fsListRequestSchema,
   fsListResponseSchema,
   fsReadRequestSchema,
   fsReadResponseSchema,
+  fsSearchRequestSchema,
+  fsSearchResponseSchema,
   fsStatManyRequestSchema,
   fsStatManyResponseSchema,
   fsStatRequestSchema,
@@ -224,5 +231,210 @@ describe('fsStatManyResponseSchema', () => {
       },
     };
     expect(fsStatManyResponseSchema.parse(r)).toEqual(r);
+  });
+});
+
+// --- W11.1 / Chain 11 ------------------------------------------------------
+
+describe('fsSearchRequestSchema (W11.1)', () => {
+  it('applies all defaults on minimal body', () => {
+    const parsed = fsSearchRequestSchema.parse({ query: 'Button' });
+    expect(parsed).toEqual({
+      query: 'Button',
+      limit: 50,
+      follow_gitignore: true,
+    });
+  });
+
+  it('rejects empty query', () => {
+    expect(fsSearchRequestSchema.safeParse({ query: '' }).success).toBe(false);
+  });
+
+  it('caps limit at 200', () => {
+    expect(fsSearchRequestSchema.safeParse({ query: 'a', limit: 201 }).success).toBe(false);
+    expect(fsSearchRequestSchema.safeParse({ query: 'a', limit: 200 }).success).toBe(true);
+  });
+
+  it('round-trips include / exclude globs', () => {
+    const body = {
+      query: 'a',
+      limit: 100,
+      include_globs: ['**/*.ts'],
+      exclude_globs: ['**/node_modules/**'],
+      follow_gitignore: false,
+    };
+    expect(fsSearchRequestSchema.parse(body)).toEqual(body);
+  });
+});
+
+describe('fsSearchResponseSchema (W11.1)', () => {
+  it('round-trips an empty response', () => {
+    expect(fsSearchResponseSchema.parse({ items: [], truncated: false }))
+      .toEqual({ items: [], truncated: false });
+  });
+
+  it('round-trips a populated response', () => {
+    const r = {
+      items: [
+        {
+          path: 'src/Button.tsx',
+          name: 'Button.tsx',
+          kind: 'file' as const,
+          score: 0.9,
+          match_positions: [4, 5, 6, 7, 8, 9],
+        },
+      ],
+      truncated: true,
+    };
+    expect(fsSearchResponseSchema.parse(r)).toEqual(r);
+  });
+});
+
+describe('fsGrepRequestSchema (W11.1)', () => {
+  it('applies all REST.md §3.9 defaults', () => {
+    const parsed = fsGrepRequestSchema.parse({ pattern: 'hello' });
+    expect(parsed).toEqual({
+      pattern: 'hello',
+      regex: false,
+      case_sensitive: true,
+      follow_gitignore: true,
+      max_files: 200,
+      max_matches_per_file: 50,
+      max_total_matches: 5000,
+      context_lines: 2,
+    });
+  });
+
+  it('rejects empty pattern', () => {
+    expect(fsGrepRequestSchema.safeParse({ pattern: '' }).success).toBe(false);
+  });
+
+  it('rejects context_lines > 10', () => {
+    expect(
+      fsGrepRequestSchema.safeParse({ pattern: 'a', context_lines: 11 }).success,
+    ).toBe(false);
+  });
+
+  it('accepts a regex pattern', () => {
+    const parsed = fsGrepRequestSchema.parse({
+      pattern: 'foo|bar',
+      regex: true,
+    });
+    expect(parsed.regex).toBe(true);
+  });
+});
+
+describe('fsGrepResponseSchema (W11.1)', () => {
+  it('round-trips an empty response', () => {
+    expect(
+      fsGrepResponseSchema.parse({
+        files: [],
+        files_scanned: 0,
+        truncated: false,
+        elapsed_ms: 12,
+      }),
+    ).toEqual({ files: [], files_scanned: 0, truncated: false, elapsed_ms: 12 });
+  });
+
+  it('round-trips a populated response', () => {
+    const r = {
+      files: [
+        {
+          path: 'src/index.ts',
+          matches: [
+            {
+              line: 1,
+              col: 1,
+              text: 'console.log("hello");',
+              before: [],
+              after: [],
+            },
+          ],
+        },
+      ],
+      files_scanned: 42,
+      truncated: false,
+      elapsed_ms: 87,
+    };
+    expect(fsGrepResponseSchema.parse(r)).toEqual(r);
+  });
+});
+
+// --- W11.2 / Chain 12 ------------------------------------------------------
+
+describe('fsGitStatusRequestSchema (W11.2)', () => {
+  it('accepts an empty body', () => {
+    expect(fsGitStatusRequestSchema.parse({})).toEqual({});
+  });
+
+  it('accepts an explicit paths filter', () => {
+    const parsed = fsGitStatusRequestSchema.parse({ paths: ['a', 'b'] });
+    expect(parsed.paths).toEqual(['a', 'b']);
+  });
+
+  it('rejects empty path strings inside paths', () => {
+    expect(
+      fsGitStatusRequestSchema.safeParse({ paths: [''] }).success,
+    ).toBe(false);
+  });
+});
+
+describe('fsGitStatusResponseSchema (W11.2)', () => {
+  it('round-trips a clean tree response', () => {
+    const r = {
+      branch: 'main',
+      ahead: 0,
+      behind: 0,
+      entries: {},
+    };
+    expect(fsGitStatusResponseSchema.parse(r)).toEqual(r);
+  });
+
+  it('round-trips a dirty tree response', () => {
+    const r = {
+      branch: 'feat/web',
+      ahead: 2,
+      behind: 1,
+      entries: {
+        'src/index.ts': 'modified' as const,
+        'src/new.ts': 'untracked' as const,
+        'src/old.ts': 'deleted' as const,
+      },
+    };
+    expect(fsGitStatusResponseSchema.parse(r)).toEqual(r);
+  });
+
+  it('accepts empty branch (detached HEAD)', () => {
+    expect(
+      fsGitStatusResponseSchema.parse({
+        branch: '',
+        ahead: 0,
+        behind: 0,
+        entries: {},
+      }).branch,
+    ).toBe('');
+  });
+});
+
+// --- W11.3 / Chain 13 ------------------------------------------------------
+
+describe('fsDownloadParamsSchema (W11.3)', () => {
+  it('parses a minimal path', () => {
+    expect(fsDownloadParamsSchema.parse({ path: 'a.txt' })).toEqual({
+      path: 'a.txt',
+    });
+  });
+
+  it('parses range + if-none-match headers', () => {
+    const p = {
+      path: 'big.bin',
+      range: 'bytes=0-65535',
+      if_none_match: 'cafebabe',
+    };
+    expect(fsDownloadParamsSchema.parse(p)).toEqual(p);
+  });
+
+  it('rejects empty path', () => {
+    expect(fsDownloadParamsSchema.safeParse({ path: '' }).success).toBe(false);
   });
 });

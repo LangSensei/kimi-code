@@ -39,14 +39,18 @@
 
 import {
   ErrorCode,
+  fsGrepRequestSchema,
   fsListManyRequestSchema,
   fsListRequestSchema,
   fsReadRequestSchema,
+  fsSearchRequestSchema,
   fsStatManyRequestSchema,
   fsStatRequestSchema,
+  type FsGrepRequest,
   type FsListManyRequest,
   type FsListRequest,
   type FsReadRequest,
+  type FsSearchRequest,
   type FsStatManyRequest,
   type FsStatRequest,
 } from '@moonshot-ai/protocol';
@@ -65,6 +69,10 @@ import {
   FsTooManyResultsError,
   IFsService,
 } from '../services/fs-service.js';
+import {
+  FsGrepTimeoutError,
+  IFsSearchService,
+} from '../services/fs-search.js';
 import { FsPathEscapesError } from '../services/fs-path-safety.js';
 
 interface FsRouteHost {
@@ -85,7 +93,15 @@ const sessionIdAndTailParamSchema = z.object({
   tail: z.string().min(1),
 });
 
-const FS_ACTIONS = ['list', 'read', 'list_many', 'stat', 'stat_many'] as const;
+const FS_ACTIONS = [
+  'list',
+  'read',
+  'list_many',
+  'stat',
+  'stat_many',
+  'search',
+  'grep',
+] as const;
 type FsAction = (typeof FS_ACTIONS)[number];
 const FS_TAIL_PREFIX = 'fs:';
 
@@ -161,6 +177,12 @@ export function registerFsRoutes(
             return;
           case 'stat_many':
             await handleStatMany(ix, session_id, req, reply);
+            return;
+          case 'search':
+            await handleSearch(ix, session_id, req, reply);
+            return;
+          case 'grep':
+            await handleGrep(ix, session_id, req, reply);
             return;
         }
       } catch (err) {
@@ -259,6 +281,42 @@ async function handleStatMany(
   reply.send(okEnvelope(data, req.id));
 }
 
+async function handleSearch(
+  ix: IInstantiationService,
+  sessionId: string,
+  req: { id: string; body: unknown },
+  reply: { send(payload: unknown): unknown },
+): Promise<void> {
+  const parsed = fsSearchRequestSchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    reply.send(buildValidationEnvelope(parsed.error.issues, req.id));
+    return;
+  }
+  const body: FsSearchRequest = parsed.data;
+  const data = await ix.invokeFunction((a) =>
+    a.get(IFsSearchService).search(sessionId, body),
+  );
+  reply.send(okEnvelope(data, req.id));
+}
+
+async function handleGrep(
+  ix: IInstantiationService,
+  sessionId: string,
+  req: { id: string; body: unknown },
+  reply: { send(payload: unknown): unknown },
+): Promise<void> {
+  const parsed = fsGrepRequestSchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    reply.send(buildValidationEnvelope(parsed.error.issues, req.id));
+    return;
+  }
+  const body: FsGrepRequest = parsed.data;
+  const data = await ix.invokeFunction((a) =>
+    a.get(IFsSearchService).grep(sessionId, body),
+  );
+  reply.send(okEnvelope(data, req.id));
+}
+
 // ---------------------------------------------------------------------------
 // Error mapping
 // ---------------------------------------------------------------------------
@@ -290,6 +348,10 @@ function sendMappedError(
   }
   if (err instanceof FsTooManyResultsError) {
     reply.send(errEnvelope(ErrorCode.FS_TOO_MANY_RESULTS, err.message, requestId));
+    return;
+  }
+  if (err instanceof FsGrepTimeoutError) {
+    reply.send(errEnvelope(ErrorCode.FS_GREP_TIMEOUT, err.message, requestId));
     return;
   }
   if (err instanceof SessionNotFoundError) {

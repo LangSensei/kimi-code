@@ -33,6 +33,19 @@
  * **Anti-corruption**: zero `@moonshot-ai/agent-core` imports — `fs` is a
  * daemon-self surface, so the protocol schemas describe the daemon's wire
  * shape directly without an SDK round-trip.
+ *
+ * W11 additions (Chains 11 + 12):
+ *   - `FsSearchHit`        — `:search` item (path + name + kind + score +
+ *                            match positions). NOT a discriminated union
+ *                            with `FsGrepMatch`; they're two different
+ *                            shapes per REST.md §3.9.
+ *   - `FsGrepMatch`        — `:grep` per-line hit (line + col + text +
+ *                            before / after context).
+ *   - `FsGitStatusEntry`   — `:git_status` per-path entry. Reuses the
+ *                            existing `FsGitStatus` enum from W10 (verbatim
+ *                            SCHEMAS §9.2 line 521) rather than introducing
+ *                            a new XY-pair shape; REST.md §3.9 line 666
+ *                            specifies the map shape `{[path]: GitStatus}`.
  */
 
 import { z } from 'zod';
@@ -111,3 +124,97 @@ export const fsEntrySchema = z.object({
   child_count: z.number().int().nonnegative().optional(),
 });
 export type FsEntry = z.infer<typeof fsEntrySchema>;
+
+// --- 9.x FsSearchHit (W11 / Chain 11) --------------------------------------
+
+/**
+ * `FsSearchHit` — single item of `:search` response (REST.md §3.9 line 593).
+ *
+ * Fuzzy filename match (Cmd+P style). `score` is `0..1` — client uses it
+ * for stable ordering of the response; daemon already returns items in
+ * descending-score order. `match_positions` are character offsets into
+ * `path` so the client can highlight matched characters in the UI.
+ */
+export const fsSearchHitSchema = z.object({
+  /** POSIX-style path, relative to `session.metadata.cwd`. */
+  path: z.string(),
+  /** Base name (last segment of `path`). */
+  name: z.string(),
+  kind: fsKindSchema,
+  /** 0..1 fuzzy match score; daemon orders by this. */
+  score: z.number().min(0).max(1),
+  /** Character indices into `path` of the matched chars (UI highlight hint). */
+  match_positions: z.array(z.number().int().nonnegative()),
+});
+export type FsSearchHit = z.infer<typeof fsSearchHitSchema>;
+
+// --- 9.x FsGrepMatch (W11 / Chain 11) --------------------------------------
+
+/**
+ * `FsGrepMatch` — single per-line hit inside one file's `matches[]` array of
+ * the `:grep` response (REST.md §3.9 line 630-638).
+ *
+ * `line` / `col` are **1-based** (matches `ripgrep --json`'s output). `col`
+ * is a byte offset (not character) per REST.md §3.9 line 633.
+ *
+ * `before` / `after` are the surrounding lines if `context_lines > 0`, in
+ * file order. They do NOT include the matching line itself (which is
+ * `text`).
+ */
+export const fsGrepMatchSchema = z.object({
+  /** 1-based line number. */
+  line: z.number().int().positive(),
+  /** 1-based byte offset of the match start within the line. */
+  col: z.number().int().positive(),
+  /** The matching line (no trailing newline). */
+  text: z.string(),
+  /** Context lines BEFORE `text`, in file order. */
+  before: z.array(z.string()),
+  /** Context lines AFTER `text`, in file order. */
+  after: z.array(z.string()),
+});
+export type FsGrepMatch = z.infer<typeof fsGrepMatchSchema>;
+
+/**
+ * `FsGrepFileHit` — one file's bundle of matches in the `:grep` response.
+ * REST.md §3.9 line 629-638 specifies a nested shape (file → matches), not
+ * a flat per-match list — this is to amortize the file path across many
+ * hits in editor UIs.
+ */
+export const fsGrepFileHitSchema = z.object({
+  /** POSIX-style path, relative to `session.metadata.cwd`. */
+  path: z.string(),
+  /** All matches inside this file (capped per `max_matches_per_file`). */
+  matches: z.array(fsGrepMatchSchema),
+});
+export type FsGrepFileHit = z.infer<typeof fsGrepFileHitSchema>;
+
+// --- 9.x FsGitStatusEntry (W11 / Chain 12) ---------------------------------
+
+/**
+ * `FsGitStatusEntry` — single row of `:git_status` response.
+ *
+ * REST.md §3.9 line 666 specifies the wire shape as `{[path]: GitStatus}`
+ * — a flat map of path → enum. We surface it as a record (see
+ * `fsGitStatusResponseSchema` in `rest/fs.ts`). This `FsGitStatusEntry`
+ * is the per-entry object used INTERNALLY by the daemon's git porcelain
+ * parser before being collapsed to the wire map.
+ *
+ * The internal entry retains `worktree_status` + `index_status` separately
+ * so we can decide which "winning" status to surface on the wire (priority:
+ * conflict > deleted > modified > added > renamed > untracked > ignored >
+ * clean). The single wire enum loses the index/worktree distinction
+ * deliberately — most clients just paint a badge.
+ *
+ * **Not exposed on the wire**: this type is daemon-internal. The wire uses
+ * `FsGitStatus` (the existing W10 enum).
+ */
+export const fsGitStatusEntrySchema = z.object({
+  /** POSIX-style path, relative to `session.metadata.cwd`. */
+  path: z.string(),
+  /** Final, single-value status that lands on the wire map. */
+  status: fsGitStatusSchema,
+  /** Original rename source (porcelain XY = `R `), if any. */
+  rename_from: z.string().optional(),
+});
+export type FsGitStatusEntry = z.infer<typeof fsGitStatusEntrySchema>;

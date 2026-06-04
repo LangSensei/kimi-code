@@ -6,9 +6,17 @@ import { describe, expect, it } from 'vitest';
 
 import {
   fsEntrySchema,
+  fsGitStatusEntrySchema,
   fsGitStatusSchema,
+  fsGrepFileHitSchema,
+  fsGrepMatchSchema,
   fsKindSchema,
+  fsSearchHitSchema,
   type FsEntry,
+  type FsGitStatusEntry,
+  type FsGrepFileHit,
+  type FsGrepMatch,
+  type FsSearchHit,
 } from '../fs';
 
 describe('fsKindSchema', () => {
@@ -106,5 +114,113 @@ describe('fsEntrySchema', () => {
       child_count: -1,
     };
     expect(fsEntrySchema.safeParse(bad).success).toBe(false);
+  });
+});
+
+describe('fsSearchHitSchema (W11.1 / Chain 11)', () => {
+  const hit: FsSearchHit = {
+    path: 'src/components/Button.tsx',
+    name: 'Button.tsx',
+    kind: 'file',
+    score: 0.87,
+    match_positions: [16, 17, 18, 19],
+  };
+
+  it('round-trips a populated hit', () => {
+    expect(fsSearchHitSchema.parse(hit)).toEqual(hit);
+  });
+
+  it('rejects score outside 0..1', () => {
+    expect(fsSearchHitSchema.safeParse({ ...hit, score: 1.5 }).success).toBe(false);
+    expect(fsSearchHitSchema.safeParse({ ...hit, score: -0.1 }).success).toBe(false);
+  });
+
+  it('rejects negative match positions', () => {
+    expect(
+      fsSearchHitSchema.safeParse({ ...hit, match_positions: [-1] }).success,
+    ).toBe(false);
+  });
+
+  it('accepts an empty match_positions list', () => {
+    expect(fsSearchHitSchema.parse({ ...hit, match_positions: [] }).match_positions).toEqual([]);
+  });
+});
+
+describe('fsGrepMatchSchema (W11.1 / Chain 11)', () => {
+  const match: FsGrepMatch = {
+    line: 42,
+    col: 7,
+    text: '  console.log(message);',
+    before: ['function greet() {', '  const message = "hello";'],
+    after: ['}', ''],
+  };
+
+  it('round-trips a populated match', () => {
+    expect(fsGrepMatchSchema.parse(match)).toEqual(match);
+  });
+
+  it('rejects zero line / col (1-based)', () => {
+    expect(fsGrepMatchSchema.safeParse({ ...match, line: 0 }).success).toBe(false);
+    expect(fsGrepMatchSchema.safeParse({ ...match, col: 0 }).success).toBe(false);
+  });
+
+  it('accepts empty before / after arrays', () => {
+    const m: FsGrepMatch = { ...match, before: [], after: [] };
+    expect(fsGrepMatchSchema.parse(m).before).toEqual([]);
+  });
+});
+
+describe('fsGrepFileHitSchema (W11.1 / Chain 11)', () => {
+  it('round-trips a file with one match', () => {
+    const fh: FsGrepFileHit = {
+      path: 'src/index.ts',
+      matches: [
+        {
+          line: 1,
+          col: 1,
+          text: 'export {}',
+          before: [],
+          after: [],
+        },
+      ],
+    };
+    expect(fsGrepFileHitSchema.parse(fh)).toEqual(fh);
+  });
+
+  it('round-trips a file with multiple matches', () => {
+    const fh: FsGrepFileHit = {
+      path: 'README.md',
+      matches: [
+        { line: 1, col: 1, text: '# Project', before: [], after: [] },
+        { line: 5, col: 3, text: 'Project description', before: [], after: [] },
+      ],
+    };
+    expect(fsGrepFileHitSchema.parse(fh).matches).toHaveLength(2);
+  });
+});
+
+describe('fsGitStatusEntrySchema (W11.2 / Chain 12)', () => {
+  const entry: FsGitStatusEntry = {
+    path: 'src/index.ts',
+    status: 'modified',
+  };
+
+  it('round-trips a minimal entry', () => {
+    expect(fsGitStatusEntrySchema.parse(entry)).toEqual(entry);
+  });
+
+  it('round-trips a renamed entry with rename_from', () => {
+    const ren: FsGitStatusEntry = {
+      path: 'src/new-name.ts',
+      status: 'renamed',
+      rename_from: 'src/old-name.ts',
+    };
+    expect(fsGitStatusEntrySchema.parse(ren).rename_from).toBe('src/old-name.ts');
+  });
+
+  it('rejects an unknown status', () => {
+    expect(
+      fsGitStatusEntrySchema.safeParse({ ...entry, status: 'staged' }).success,
+    ).toBe(false);
   });
 });

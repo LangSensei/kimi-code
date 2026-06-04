@@ -15,3 +15,4 @@ export type {
 export { createDecorator } from './instantiation';
 export { InstantiationType, SyncDescriptor } from './descriptors';
 export { ServiceCollection } from './serviceCollection';
+export { InstantiationService } from './instantiationService';

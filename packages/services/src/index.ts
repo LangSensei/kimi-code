@@ -44,6 +44,12 @@ export {
   toBrokerRequest as approvalToBrokerRequest,
   type ToBrokerRequestParams as ApprovalToBrokerRequestParams,
 } from './adapter/approval-adapter';
+export {
+  toAgentCoreResponse as questionToAgentCoreResponse,
+  toBrokerRequest as questionToBrokerRequest,
+  dismissedResult as questionDismissedResult,
+  type QuestionToBrokerRequestParams,
+} from './adapter/question-adapter';
 // NOTE: `registerHarnessBridge` (./bridge/lifecycle.ts) is intentionally not
 // re-exported. `defaultServicesModule()` is the canonical wiring path; the
 // registry-style helper exists only for legacy side-effect-on-import contexts.

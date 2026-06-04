@@ -327,40 +327,108 @@ describe('DaemonApprovalBroker (W8.1 / Chain 5 — broadcasts + resolve-by-appro
   });
 });
 
-describe('DaemonQuestionBroker (stub)', () => {
-  function makeQuestionBroker(): { broker: DaemonQuestionBroker; bus: DaemonEventBus } {
+describe('DaemonQuestionBroker (W8.2 / Chain 6 — broadcasts + dismiss)', () => {
+  function makeQuestionBroker(opts?: { timeoutMs?: number }): {
+    broker: DaemonQuestionBroker;
+    bus: DaemonEventBus;
+    clients: FakeSessionClients;
+    conn: ReturnType<typeof fakeConn>;
+  } {
     const clients = new FakeSessionClients();
+    const conn = fakeConn('conn_q_subscriber');
+    clients.subscribe(conn, 's');
     const bus = new DaemonEventBus(testLogger, clients);
-    const broker = new DaemonQuestionBroker(testLogger, bus);
-    return { broker, bus };
+    const broker = new DaemonQuestionBroker(testLogger, bus, opts);
+    return { broker, bus, clients, conn };
   }
 
-  it('settles request() via resolve(id, answers)', async () => {
-    const { broker, bus } = makeQuestionBroker();
+  function extractQuestionId(sentFrames: unknown[]): string | undefined {
+    for (const frame of sentFrames) {
+      const env = frame as { type: string; payload: { question_id?: string } };
+      if (env.type === 'event.question.requested' && env.payload.question_id) {
+        return env.payload.question_id;
+      }
+    }
+    return undefined;
+  }
+
+  it('broadcasts event.question.requested AND settles via resolve(question_id, answers)', async () => {
+    const { broker, bus, conn } = makeQuestionBroker();
     const pending = broker.request({
       sessionId: 's',
       agentId: 'a',
       toolCallId: 'tc_q1',
+      questions: [
+        {
+          question: '?',
+          options: [{ label: 'A' }, { label: 'B' }],
+        },
+      ],
     } as Parameters<typeof broker.request>[0]);
 
-    const response: QuestionResult = { answers: { x: 'y' } };
-    broker.resolve('tc_q1', response);
+    const questionId = extractQuestionId(conn.sent);
+    expect(questionId).toBeDefined();
+    expect(broker.isPending(questionId!)).toBe(true);
+
+    const response: QuestionResult = { answers: { q_0: 'opt_0_0' } };
+    broker.resolve(questionId!, response);
     await expect(pending).resolves.toEqual(response);
+
+    const answeredFrame = conn.sent.find(
+      (f) => (f as { type: string }).type === 'event.question.answered',
+    );
+    expect(answeredFrame).toBeDefined();
 
     broker.dispose();
     bus.dispose();
   });
 
-  it('dismiss(id) resolves the Promise with null per SCHEMAS §6.3', async () => {
-    const { broker, bus } = makeQuestionBroker();
+  it('dismiss(question_id) broadcasts event.question.dismissed AND resolves Promise with null (SCHEMAS §6.3)', async () => {
+    const { broker, bus, conn } = makeQuestionBroker();
     const pending = broker.request({
       sessionId: 's',
       agentId: 'a',
-      toolCallId: 'tc_dismiss',
+      questions: [
+        {
+          question: '?',
+          options: [{ label: 'A' }, { label: 'B' }],
+        },
+      ],
     } as Parameters<typeof broker.request>[0]);
 
-    broker.dismiss('tc_dismiss');
+    const questionId = extractQuestionId(conn.sent);
+    expect(questionId).toBeDefined();
+
+    broker.dismiss(questionId!);
     await expect(pending).resolves.toBeNull();
+
+    const dismissedFrame = conn.sent.find(
+      (f) => (f as { type: string }).type === 'event.question.dismissed',
+    );
+    expect(dismissedFrame).toBeDefined();
+    expect(broker.isPending(questionId!)).toBe(false);
+    expect(broker.isRecentlyResolved(questionId!)).toBe(true);
+
+    broker.dispose();
+    bus.dispose();
+  });
+
+  it('60s timeout broadcasts event.question.expired + rejects QuestionExpiredError', async () => {
+    const { broker, bus, conn } = makeQuestionBroker({ timeoutMs: 30 });
+    const pending = broker.request({
+      sessionId: 's',
+      agentId: 'a',
+      questions: [
+        { question: '?', options: [{ label: 'A' }, { label: 'B' }] },
+      ],
+    } as Parameters<typeof broker.request>[0]);
+
+    await expect(pending).rejects.toMatchObject({ name: 'QuestionExpiredError' });
+    const expiredFrame = conn.sent.find(
+      (f) => (f as { type: string }).type === 'event.question.expired',
+    );
+    expect(expiredFrame).toBeDefined();
+
     broker.dispose();
     bus.dispose();
   });
@@ -370,7 +438,9 @@ describe('DaemonQuestionBroker (stub)', () => {
     const pending = broker.request({
       sessionId: 's',
       agentId: 'a',
-      toolCallId: 'tc_q_dispose',
+      questions: [
+        { question: '?', options: [{ label: 'A' }, { label: 'B' }] },
+      ],
     } as Parameters<typeof broker.request>[0]);
 
     broker.dispose();

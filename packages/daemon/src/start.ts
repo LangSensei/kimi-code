@@ -28,6 +28,7 @@ import { registerMessagesRoutes } from './routes/messages.js';
 import { registerMetaRoute } from './routes/meta.js';
 import { registerPromptsRoutes } from './routes/prompts.js';
 import { registerApprovalsRoutes } from './routes/approvals.js';
+import { registerQuestionsRoutes } from './routes/questions.js';
 import { registerSessionsRoutes } from './routes/sessions.js';
 import { DaemonApprovalBroker } from './services/approval-broker.js';
 import { ConnectionRegistry, IConnectionRegistry } from './services/connection-registry.js';
@@ -181,6 +182,14 @@ export async function startDaemon(opts: DaemonStartOptions): Promise<RunningDaem
   // by calling `IApprovalBroker.resolve(aid, body)`.
   registerApprovalsRoutes(
     app as unknown as Parameters<typeof registerApprovalsRoutes>[0],
+    ix,
+  );
+  // W8.2 / Chain 6 — register `/v1/sessions/{sid}/questions/{qid}*` routes.
+  // Same reverse-RPC pattern as approval, with first-class `:dismiss`
+  // (SCHEMAS §6.3) and 5-kind discriminated-union answer normalization
+  // (SCHEMAS §6.4) done by the services adapter at REST-boundary time.
+  registerQuestionsRoutes(
+    app as unknown as Parameters<typeof registerQuestionsRoutes>[0],
     ix,
   );
 

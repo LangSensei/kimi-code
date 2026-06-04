@@ -16,3 +16,5 @@ export { createDecorator } from './instantiation';
 export { InstantiationType, SyncDescriptor } from './descriptors';
 export { ServiceCollection } from './serviceCollection';
 export { InstantiationService } from './instantiationService';
+export { Disposable } from './lifecycle';
+export type { IDisposable } from './lifecycle';

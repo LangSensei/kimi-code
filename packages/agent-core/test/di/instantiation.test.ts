@@ -123,9 +123,12 @@ describe('InstantiationService (basic)', () => {
     expect(() => ix.invokeFunction((a) => a.get(ILogger))).toThrowError(/No service registered/);
   });
 
-  it('createChild / dispose throw in W2.2 (placeholder until W2.3)', () => {
+  it('createChild returns a child container, dispose tears down', () => {
+    // Detailed createChild + dispose semantics live in `child.test.ts`; this
+    // is just a smoke test that the W2.3 wiring is in place.
     const ix = new InstantiationService();
-    expect(() => ix.createChild(new ServiceCollection())).toThrowError(/not yet implemented/);
-    expect(() => ix.dispose()).toThrowError(/not yet implemented/);
+    const child = ix.createChild(new ServiceCollection());
+    expect(child).toBeDefined();
+    expect(() => ix.dispose()).not.toThrow();
   });
 });

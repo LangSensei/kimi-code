@@ -8,3 +8,18 @@
  */
 
 export * from './interfaces';
+export { BridgeClientAPI } from './bridge/bridge-client-api';
+export type { BridgeClientAPIDeps } from './bridge/bridge-client-api';
+export {
+  HarnessBridge,
+  IHarnessBridge,
+  type HarnessBridgeOptions,
+  type HarnessRPC,
+} from './bridge/harness-bridge';
+export {
+  defaultServicesModule,
+  type ServiceModuleEntry,
+} from './module';
+// NOTE: `registerHarnessBridge` (./bridge/lifecycle.ts) is intentionally not
+// re-exported. `defaultServicesModule()` is the canonical wiring path; the
+// registry-style helper exists only for legacy side-effect-on-import contexts.

@@ -1,0 +1,47 @@
+/**
+ * `defaultServicesModule()` — DI entries shipped by `@moonshot-ai/services`.
+ * W3 ships ONLY the `HarnessBridge` registration; positive `IXxxService`
+ * entries (ISessionService etc.) get appended per-Chain in Phase 1.
+ *
+ * Callers spread the array into a `ServiceCollection` ctor:
+ *
+ *   const entries = defaultServicesModule();
+ *   const collection = new ServiceCollection(
+ *     ...entries.map(([id, descriptor]) => [id, descriptor] as const),
+ *     // ...broker impls...
+ *   );
+ *
+ * Each entry is `[ServiceIdentifier, SyncDescriptor, InstantiationType]` —
+ * the `InstantiationType` is informational today (W2 treats Delayed as Eager;
+ * see instantiationService.ts:158 TODO). When delayed-instantiation lands the
+ * wiring layer can route entries accordingly without touching this module.
+ *
+ * Canonical wiring strategy: `defaultServicesModule()` returned to the
+ * daemon's bootstrap, which builds the `ServiceCollection` once. We do NOT
+ * use the global `registerSingleton` registry as the canonical path — the
+ * registry exists for legacy "side-effect on import" wiring and is exposed
+ * only via `./bridge/lifecycle.ts`'s `registerHarnessBridge` helper (NOT
+ * re-exported from the package barrel; W3 STATUS.md documents this).
+ */
+
+import {
+  InstantiationType,
+  SyncDescriptor,
+  type ServiceIdentifier,
+} from '@moonshot-ai/agent-core';
+
+import { HarnessBridge, IHarnessBridge } from './bridge/harness-bridge';
+
+export type ServiceModuleEntry = readonly [
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  ServiceIdentifier<any>,
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  SyncDescriptor<any>,
+  InstantiationType,
+];
+
+export function defaultServicesModule(): ReadonlyArray<ServiceModuleEntry> {
+  return [
+    [IHarnessBridge, new SyncDescriptor(HarnessBridge), InstantiationType.Eager],
+  ] as const;
+}

@@ -18,10 +18,12 @@ import { acquireLock, DaemonLockedError } from './lock.js';
 import { createDaemonLogger, type DaemonLogLevel, type DaemonLogger } from './logger.js';
 import { resolveRequestId } from './request-id.js';
 import { DaemonApprovalBroker } from './services/approval-broker.js';
+import { ConnectionRegistry, IConnectionRegistry } from './services/connection-registry.js';
 import { DaemonEventBus } from './services/event-bus.js';
 import { ILogger, PinoLogger } from './services/logger.js';
 import { DaemonQuestionBroker } from './services/question-broker.js';
 import { FastifyRestGateway, IRestGateway } from './services/rest-gateway.js';
+import { IWSGateway, WSGateway, type WSGatewayOptions } from './services/ws-gateway.js';
 
 export interface DaemonStartOptions {
   host: string;
@@ -39,6 +41,12 @@ export interface DaemonStartOptions {
    * (homeDir, etc.). Tests use this to isolate KimiCore's `~/.kimi` lookup.
    */
   bridgeOptions?: HarnessBridgeOptions;
+  /**
+   * W5.1: optional WS gateway tunables for tests (`pingIntervalMs`, etc.).
+   * Production callers leave this undefined and pick up the WS.md §1.3 / §3.1
+   * defaults (30s ping, 10s pong deadline, 1000-event ring buffer).
+   */
+  wsGatewayOptions?: WSGatewayOptions;
 }
 
 export interface RunningDaemon {
@@ -59,18 +67,22 @@ export interface RunningDaemon {
 export { DaemonLockedError };
 
 /**
- * Boot the daemon (W4.4 / P0.14): lock → Fastify → DI container → services.
+ * Boot the daemon (W4.4 / P0.14, extended in W5.1 / P0.15): lock → Fastify →
+ * `app.ready()` → DI container → services → bridge.ready → listen.
  *
  * **Wiring order matters for teardown** (W3 handoff §Gotchas):
- *   construction order = [ILogger, IRestGateway, IEventBus, IApprovalBroker,
- *                          IQuestionBroker, IHarnessBridge]
+ *   construction order = [ILogger, IRestGateway, IConnectionRegistry,
+ *                          IEventBus, IApprovalBroker, IQuestionBroker,
+ *                          IWSGateway, IHarnessBridge]
  *   dispose order      = REVERSE of the above (per InstantiationService
  *                        `_constructionOrder` semantics).
  *
- * So at shutdown: HarnessBridge → brokers (Question, Approval, EventBus) →
- * RestGateway → Logger. The logger disposing last is critical — every other
- * service's `dispose()` may emit a log line, and tearing down pino first would
- * NPE those.
+ * So at shutdown: HarnessBridge → WSGateway (closes WS conns via the
+ * registry) → brokers (Question, Approval, EventBus) → ConnectionRegistry
+ * (no-op — gateway already drained it) → RestGateway → Logger. The logger
+ * disposing last is critical — every other service's `dispose()` may emit a
+ * log line, and tearing down pino first would NPE those. WSGateway disposing
+ * EARLY means brokers never emit into closed sockets.
  *
  * **HarnessBridge construction** mirrors `packages/services/test/bridge.test.ts:236-244`:
  * we don't rely on a SyncDescriptor with static args (`defaultServicesModule()`
@@ -103,6 +115,16 @@ export async function startDaemon(opts: DaemonStartOptions): Promise<RunningDaem
     return reply.send(okEnvelope({ ok: true }, req.id));
   });
 
+  // Fastify lazily creates the raw `http.Server`. `WSGateway` (W5.1) needs
+  // `app.server` to attach an `'upgrade'` listener — `app.ready()` populates
+  // it without binding to a port (that happens later in `IRestGateway.listen`).
+  try {
+    await app.ready();
+  } catch (err) {
+    lockHandle.release();
+    throw err;
+  }
+
   // Seed the container with the two pre-built instances. They become "live"
   // (= recorded in _constructionOrder) only when first accessed via the
   // accessor below — so the order in the next `invokeFunction` block is what
@@ -127,15 +149,35 @@ export async function startDaemon(opts: DaemonStartOptions): Promise<RunningDaem
 
       // Build broker stubs against the resolved ILogger and register them.
       const log = a.get(ILogger);
+
+      // W5.1: register IConnectionRegistry BEFORE event bus / brokers so the
+      // reverse-dispose chain tears down WS connections (via IWSGateway, which
+      // is constructed LATE → disposes EARLY) before brokers can emit on them.
+      services.set(IConnectionRegistry, new ConnectionRegistry());
+
       services.set(IEventBus, new DaemonEventBus(log));
       services.set(IApprovalBroker, new DaemonApprovalBroker(log));
       services.set(IQuestionBroker, new DaemonQuestionBroker(log));
 
-      // Touch brokers in order so they're recorded too (so disposal walks
-      // them in reverse: Question → Approval → EventBus).
+      // Touch in order so they're recorded for reverse teardown.
+      a.get(IConnectionRegistry);
       a.get(IEventBus);
       a.get(IApprovalBroker);
       a.get(IQuestionBroker);
+
+      // W5.1: WSGateway constructed AFTER brokers but BEFORE HarnessBridge.
+      // Reverse-dispose order then runs: Bridge → WSGateway (closes WS conns
+      // via registry) → brokers → registry → RestGateway → Logger. That's
+      // safe because brokers no longer have active sockets to emit to.
+      const wsGateway = ix.createInstance(
+        WSGateway,
+        a.get(IRestGateway),
+        a.get(IConnectionRegistry),
+        a.get(ILogger),
+        opts.wsGatewayOptions ?? {},
+      );
+      services.set(IWSGateway, wsGateway);
+      a.get(IWSGateway);
 
       // Now construct HarnessBridge via createInstance with explicit ctor-arg
       // passthrough (W3 pattern at bridge.test.ts:236-244 — the descriptor in
@@ -203,7 +245,22 @@ export async function startDaemon(opts: DaemonStartOptions): Promise<RunningDaem
     close: async () => {
       if (closed) return;
       closed = true;
-      // 1. Stop accepting new requests + drain in-flight ones. Done
+      // 1. Close attached WS connections FIRST (with WS code 1001 = going
+      //    away). If we let `app.close()` run first it would tear down the
+      //    underlying TCP sockets, denying us a clean WS close frame.
+      //    The container's reverse-dispose chain runs the same logic via
+      //    `WSGateway.dispose()`, but Fastify's `close()` is async and races
+      //    its socket-killer against our timing — so we explicitly drain the
+      //    WS gateway here first.
+      try {
+        ix.invokeFunction((a) => a.get(IWSGateway));
+        // WSGateway has no public drain method (closes happen on dispose);
+        // we trigger it via the registry directly, which is idempotent.
+        ix.invokeFunction((a) => a.get(IConnectionRegistry).closeAll('daemon shutting down'));
+      } catch {
+        // container may be partially disposed — fall through to app.close()
+      }
+      // 2. Stop accepting new requests + drain in-flight ones. Done
       //    explicitly here (instead of relying on FastifyRestGateway.dispose's
       //    fire-and-forget) so callers see a real `await` boundary.
       try {
@@ -211,9 +268,9 @@ export async function startDaemon(opts: DaemonStartOptions): Promise<RunningDaem
       } catch {
         // continue teardown even if drain throws
       }
-      // 2. Dispose container: HarnessBridge → brokers → gateway → logger
-      //    (reverse construction order). gateway.dispose() is now a no-op
-      //    because we already closed Fastify above; harmless.
+      // 3. Dispose container: HarnessBridge → WSGateway → brokers → registry
+      //    → gateway → logger (reverse construction order). WSGateway.dispose()
+      //    now finds an empty registry; harmless idempotent path.
       try {
         ix.dispose();
       } catch {

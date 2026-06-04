@@ -22,11 +22,13 @@ import { pino } from 'pino';
 import {
   DaemonLockedError,
   IApprovalBroker,
+  IConnectionRegistry,
   IEventBus,
   IHarnessBridge,
   ILogger,
   IQuestionBroker,
   IRestGateway,
+  IWSGateway,
   startDaemon,
   type LockContents,
   type RunningDaemon,
@@ -102,16 +104,18 @@ describe('startDaemon — lock + healthz smoke', () => {
 });
 
 describe('startDaemon — DI container wiring', () => {
-  it('exposes all 6 DI services through running.services', async () => {
+  it('exposes all 8 DI services through running.services', async () => {
     const r = await spawn();
     // Every decorator should resolve. .get() would throw "No service registered"
     // if any were missing.
     r.services.invokeFunction((a) => {
       expect(a.get(ILogger)).toBeDefined();
       expect(a.get(IRestGateway)).toBeDefined();
+      expect(a.get(IConnectionRegistry)).toBeDefined();
       expect(a.get(IEventBus)).toBeDefined();
       expect(a.get(IApprovalBroker)).toBeDefined();
       expect(a.get(IQuestionBroker)).toBeDefined();
+      expect(a.get(IWSGateway)).toBeDefined();
       const bridge = a.get(IHarnessBridge);
       expect(bridge).toBeDefined();
       expect(typeof bridge.rpc).toBe('object');

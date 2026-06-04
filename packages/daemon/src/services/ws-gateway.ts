@@ -1,0 +1,146 @@
+/**
+ * `IWSGateway` (W5.1 / P0.15) — WebSocket gateway.
+ *
+ * Owns a `ws.WebSocketServer` in `noServer` mode and attaches an `'upgrade'`
+ * handler to the Fastify-exposed raw `http.Server`. WS path is `/v1/ws`
+ * (WS.md §1.1). On upgrade we instantiate a `WsConnection`, register it in
+ * `IConnectionRegistry`, and let the connection drive its own handshake +
+ * heartbeat.
+ *
+ * **Construction order** (relative to W4 services):
+ *   ILogger → IRestGateway → IConnectionRegistry → ISessionClientsService
+ *     → IEventBus → IApprovalBroker → IQuestionBroker
+ *     → IWSGateway   ← here, constructed LATE
+ *     → IHarnessBridge
+ *
+ * Why late: dispose runs in REVERSE construction order. So `WSGateway.dispose()`
+ * runs EARLY at shutdown, closing all WS connections via the registry BEFORE
+ * EventBus / brokers tear down. If we constructed WSGateway earlier, broker
+ * `.dispose()` could try to emit on a still-attached socket whose owner is
+ * already gone.
+ *
+ * Why `noServer` mode (not `port:`): Fastify already owns the HTTP server.
+ * We share it — every WS handshake passes through Fastify's listener, gets
+ * intercepted by our `'upgrade'` handler, and only `/v1/ws` paths are
+ * upgraded; other paths get an immediate `socket.destroy()` (defensive).
+ *
+ * `dispose()` is reverse-order safe:
+ *   1. `registry.closeAll()` — sends WS code 1001 (going away) to each socket.
+ *   2. `wss.close()` — stops accepting new upgrades.
+ *   3. Detaches the `'upgrade'` listener from `app.server`.
+ *
+ * Anti-corruption: no SDK imports. WS schemas come from
+ * `@moonshot-ai/protocol`.
+ */
+
+import type { IncomingMessage, Server as HttpServer } from 'node:http';
+import type { Socket } from 'node:net';
+
+import { Disposable, createDecorator } from '@moonshot-ai/agent-core';
+import { WebSocketServer, type WebSocket } from 'ws';
+
+import type { IConnectionRegistry } from './connection-registry.js';
+import type { ILogger } from './logger.js';
+import type { IRestGateway } from './rest-gateway.js';
+import { WsConnection } from '../ws/connection.js';
+
+/** WS endpoint path. WS.md §1.1. */
+export const WS_PATH = '/v1/ws';
+
+export interface IWSGateway {
+  /** Number of currently-attached WS connections. */
+  readonly size: number;
+}
+
+// eslint-disable-next-line @typescript-eslint/no-redeclare
+export const IWSGateway = createDecorator<IWSGateway>('IWSGateway');
+
+export interface WSGatewayOptions {
+  /**
+   * Override the default ping interval (30_000ms) for tests so the test can
+   * observe a `ping` without sleeping 30s.
+   */
+  pingIntervalMs?: number;
+  /** Override the default pong deadline (10_000ms). */
+  pongTimeoutMs?: number;
+  /** Override server_hello server_id (defaults to a fresh ULID per connection). */
+  serverId?: string;
+}
+
+export class WSGateway extends Disposable implements IWSGateway {
+  private readonly wss: WebSocketServer;
+  private readonly upgradeListener: (req: IncomingMessage, sock: Socket, head: Buffer) => void;
+  private readonly server: HttpServer;
+  private detached = false;
+
+  constructor(
+    private readonly restGateway: IRestGateway,
+    private readonly registry: IConnectionRegistry,
+    private readonly logger: ILogger,
+    private readonly options: WSGatewayOptions = {},
+  ) {
+    super();
+    this.wss = new WebSocketServer({ noServer: true });
+    this.server = this.restGateway.app.server;
+    this.upgradeListener = (req, sock, head) => this.onUpgrade(req, sock, head);
+    this.server.on('upgrade', this.upgradeListener);
+    this.logger.debug({ path: WS_PATH }, 'ws gateway attached upgrade listener');
+  }
+
+  private onUpgrade(req: IncomingMessage, socket: Socket, head: Buffer): void {
+    // Restrict to `/v1/ws` (with optional query string per WS.md §1.1).
+    const url = req.url ?? '';
+    const path = url.split('?', 1)[0];
+    if (path !== WS_PATH) {
+      // Other Fastify routes don't use WS; politely drop the handshake.
+      socket.destroy();
+      return;
+    }
+    this.wss.handleUpgrade(req, socket, head, (ws) => this.onConnect(ws));
+  }
+
+  private onConnect(socket: WebSocket): void {
+    const conn = new WsConnection({
+      socket,
+      logger: this.logger,
+      pingIntervalMs: this.options.pingIntervalMs,
+      pongTimeoutMs: this.options.pongTimeoutMs,
+      serverId: this.options.serverId,
+    });
+    this.registry.add(conn);
+    socket.on('close', () => this.registry.remove(conn.id));
+  }
+
+  get size(): number {
+    return this.registry.size();
+  }
+
+  override dispose(): void {
+    if (this._isDisposed) return;
+    // 1. Close every attached connection (WS code 1001 = going away).
+    try {
+      this.registry.closeAll('daemon shutting down');
+    } catch {
+      // continue teardown
+    }
+    // 2. Stop accepting new handshakes.
+    try {
+      this.wss.close();
+    } catch {
+      // continue
+    }
+    // 3. Detach upgrade listener so the raw http.Server's `close()` (run
+    //    earlier by RunningDaemon.close → app.close → server.close) doesn't
+    //    still funnel into us. Defensive — if the server is already shut down
+    //    `off` is a no-op.
+    if (!this.detached) {
+      try {
+        this.server.off('upgrade', this.upgradeListener);
+      } catch {
+        // ignore
+      }
+      this.detached = true;
+    }
+    super.dispose();
+  }
+}

@@ -1,0 +1,232 @@
+/**
+ * `WsConnection` (W5.1 / P0.15) — per-socket WS state holder.
+ *
+ * One instance per upgraded HTTP request. Owns:
+ *   - The raw `ws.WebSocket`.
+ *   - Subscription set (populated in W5.2 via `subscribe` control).
+ *   - Per-session `lastSeqBySession` (populated in W5.3 from `client_hello`).
+ *   - Ping/pong heartbeat timers (WS.md §1.3, §3.5).
+ *
+ * Lifecycle (WS.md §1):
+ *   1. Constructor sends `server_hello`.
+ *   2. Client should respond with `client_hello` (W5.3 will react with
+ *      replay-or-resync logic; W5.1 only logs the hello + acks).
+ *   3. Server pings every `pingIntervalMs` (30s prod, overridable for tests).
+ *      Client must `pong` within `pongTimeoutMs` (10s prod per WS.md §1.3)
+ *      else server terminates the socket.
+ *
+ * **W5.2** extends the message switch with `subscribe` / `unsubscribe` handlers
+ * (wiring `ISessionClientsService` registration).
+ * **W5.3** extends `client_hello` to parse `last_seq_by_session` and replay
+ * buffered events or send `resync_required`.
+ *
+ * Anti-corruption: WS schemas come from `@moonshot-ai/protocol` (Zod-validated
+ * on the inbound path per PLAN D3). The daemon never imports directly from
+ * the SDK package.
+ */
+
+import type { RawData, WebSocket } from 'ws';
+import { ulid } from 'ulid';
+
+import {
+  clientControlMessageSchema,
+  type ClientHelloMessage,
+} from '@moonshot-ai/protocol';
+
+import type { ILogger } from '../services/logger.js';
+
+import { buildAck, buildPing, buildServerHello } from './protocol.js';
+
+export interface WsConnectionOptions {
+  socket: WebSocket;
+  logger: ILogger;
+  /** Server ID echoed in `server_hello.payload.server_id` (defaults to a fresh ULID). */
+  serverId?: string;
+  /** ms between server pings. Default 30_000 (WS.md §1.3). */
+  pingIntervalMs?: number;
+  /**
+   * Terminate connection if client doesn't pong within this many ms after a
+   * ping. Default 10_000 (WS.md §1.3 — client must respond within 10s).
+   */
+  pongTimeoutMs?: number;
+  /** Max events kept per-session in ring buffer (echoed in server_hello). Default 1000. */
+  maxEventBufferSize?: number;
+}
+
+/** WS.md §3.1 default heartbeat. */
+const DEFAULT_PING_INTERVAL_MS = 30_000;
+/** WS.md §1.3 client pong deadline (10s after ping). */
+const DEFAULT_PONG_TIMEOUT_MS = 10_000;
+/** WS.md §3.1 default ring-buffer cap. */
+const DEFAULT_MAX_EVENT_BUFFER = 1000;
+
+export class WsConnection {
+  public readonly id: string;
+  /** session_ids this connection is subscribed to (populated in W5.2). */
+  public readonly subscriptions = new Set<string>();
+  /** Per-session client-reported last seq (populated in W5.3 from client_hello). */
+  public readonly lastSeqBySession = new Map<string, number>();
+
+  private readonly socket: WebSocket;
+  private readonly logger: ILogger;
+  private readonly pingIntervalMs: number;
+  private readonly pongTimeoutMs: number;
+  private readonly maxEventBufferSize: number;
+
+  private pingTimer?: NodeJS.Timeout;
+  private pongTimer?: NodeJS.Timeout;
+  private closed = false;
+  private gotClientHello = false;
+
+  constructor(opts: WsConnectionOptions) {
+    this.id = `conn_${ulid()}`;
+    this.socket = opts.socket;
+    this.logger = opts.logger.child({ connId: this.id });
+    this.pingIntervalMs = opts.pingIntervalMs ?? DEFAULT_PING_INTERVAL_MS;
+    this.pongTimeoutMs = opts.pongTimeoutMs ?? DEFAULT_PONG_TIMEOUT_MS;
+    this.maxEventBufferSize = opts.maxEventBufferSize ?? DEFAULT_MAX_EVENT_BUFFER;
+
+    // First frame after the WS upgrade is `server_hello` (WS.md §1 step 2).
+    this.send(
+      buildServerHello({
+        server_id: opts.serverId ?? ulid(),
+        heartbeat_ms: this.pingIntervalMs,
+        max_event_buffer_size: this.maxEventBufferSize,
+        capabilities: { event_batching: false, compression: false },
+      }),
+    );
+
+    this.socket.on('message', (data) => this.onMessage(data));
+    this.socket.on('close', (code, reason) => this.onClose(code, String(reason)));
+    this.socket.on('error', (err) => this.logger.warn({ err: String(err) }, 'ws socket error'));
+
+    this.startPingTimer();
+  }
+
+  private onMessage(data: RawData): void {
+    if (this.closed) return;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(String(data));
+    } catch {
+      this.logger.warn('non-json ws frame; ignoring');
+      return;
+    }
+    const result = clientControlMessageSchema.safeParse(parsed);
+    if (!result.success) {
+      this.logger.warn({ issues: result.error.issues.length }, 'invalid control message');
+      return;
+    }
+    const msg = result.data;
+    switch (msg.type) {
+      case 'client_hello':
+        this.onClientHello(msg);
+        break;
+      case 'pong':
+        this.onPong();
+        break;
+      case 'subscribe':
+      case 'unsubscribe':
+        // W5.2 wires these to ISessionClientsService.
+        this.logger.debug({ type: msg.type }, 'control type stubbed (W5.2 will handle)');
+        break;
+      case 'abort':
+      case 'watch_fs_add':
+      case 'watch_fs_remove':
+        // Later phases (Chain 4 abort, W12 watch_fs).
+        this.logger.debug({ type: msg.type }, 'control type accepted but not yet handled');
+        break;
+      default: {
+        const exhaustive: never = msg;
+        void exhaustive;
+        this.logger.warn('unhandled control message type');
+      }
+    }
+  }
+
+  private onClientHello(msg: ClientHelloMessage): void {
+    this.gotClientHello = true;
+    this.logger.info(
+      { subscriptionsRequested: msg.payload.subscriptions.length },
+      'client hello',
+    );
+    // W5.1 acks with empty payload; W5.2 fills in `accepted_subscriptions`;
+    // W5.3 fills in `resync_required`.
+    this.send(
+      buildAck(msg.id, 0, 'success', {
+        accepted_subscriptions: [],
+        resync_required: [],
+      }),
+    );
+  }
+
+  private startPingTimer(): void {
+    this.pingTimer = setInterval(() => {
+      if (this.closed) return;
+      this.send(buildPing());
+      // Schedule a single pong deadline. The pong handler clears it; if the
+      // deadline fires we terminate the socket.
+      if (this.pongTimer) clearTimeout(this.pongTimer);
+      this.pongTimer = setTimeout(() => {
+        if (this.closed) return;
+        this.logger.warn('pong timeout — terminating socket');
+        try {
+          this.socket.terminate();
+        } catch {
+          // ignore
+        }
+      }, this.pongTimeoutMs);
+      this.pongTimer.unref?.();
+    }, this.pingIntervalMs);
+    this.pingTimer.unref?.();
+  }
+
+  private onPong(): void {
+    if (this.pongTimer) {
+      clearTimeout(this.pongTimer);
+      this.pongTimer = undefined;
+    }
+  }
+
+  private onClose(code: number, reason: string): void {
+    if (this.closed) return;
+    this.closed = true;
+    if (this.pingTimer) clearInterval(this.pingTimer);
+    if (this.pongTimer) clearTimeout(this.pongTimer);
+    this.subscriptions.clear();
+    this.logger.info({ code, reason, gotClientHello: this.gotClientHello }, 'connection closed');
+  }
+
+  /**
+   * Outbound send. Used both for system frames (W5.1) and for per-session
+   * event envelopes pushed by `DaemonEventBus` (W5.2). Drops silently if the
+   * socket is closed or not yet OPEN.
+   */
+  public send(message: unknown): void {
+    if (this.closed) return;
+    if (this.socket.readyState !== this.socket.OPEN) return;
+    try {
+      this.socket.send(JSON.stringify(message), (err) => {
+        if (err) this.logger.warn({ err: String(err) }, 'ws send failed');
+      });
+    } catch (err) {
+      this.logger.warn({ err: String(err) }, 'ws send threw');
+    }
+  }
+
+  /** Initiate graceful close (default WS code 1000). */
+  public close(code = 1000, reason?: string): void {
+    if (this.closed) return;
+    try {
+      this.socket.close(code, reason);
+    } catch {
+      // ignore — socket may already be closing
+    }
+    // The `'close'` listener will flip `closed` and clean timers.
+  }
+
+  /** Test helper: whether the server has received a `client_hello`. */
+  public get hasClientHello(): boolean {
+    return this.gotClientHello;
+  }
+}

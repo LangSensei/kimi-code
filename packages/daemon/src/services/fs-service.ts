@@ -177,6 +177,33 @@ export interface IFsService extends IDisposable {
     sessionId: string,
     req: FsStatManyRequest,
   ): Promise<FsStatManyResponse>;
+  // Chain 13 (W11.3) — streaming download helper. Returns the
+  // safety-checked absolute path + cached `fs.stat` so the route layer
+  // can negotiate `If-None-Match` / `Range` and pipe a read stream
+  // without re-doing the safety walk.
+  resolveDownload(
+    sessionId: string,
+    relPath: string,
+  ): Promise<FsDownloadResolved>;
+}
+
+/**
+ * Result of `IFsService.resolveDownload`. Read by the daemon route layer
+ * to drive streaming GET. Mirrors REST.md §3.9 line 558-573 semantics.
+ */
+export interface FsDownloadResolved {
+  /** Fully resolved absolute path, post-symlink, in-tree. */
+  readonly absolute: string;
+  /** POSIX-style relative path from `session.metadata.cwd`. */
+  readonly relative: string;
+  /** Full file byte size. */
+  readonly size: number;
+  /** Etag string (mtime + size + ino base-36). */
+  readonly etag: string;
+  /** Best-effort MIME type from extension; falls back to octet-stream. */
+  readonly mime: string;
+  /** Last-Modified ISO-8601 (HTTP date format applied at the route layer). */
+  readonly modifiedAt: Date;
 }
 
 // eslint-disable-next-line @typescript-eslint/no-redeclare
@@ -562,6 +589,60 @@ export class FsServiceImpl extends Disposable implements IFsService {
       entries[raw] = entry;
     }
     return { entries };
+  }
+
+  // -----------------------------------------------------------------
+  // resolveDownload  (W11.3 / Chain 13)
+  //
+  // Returns enough metadata for the route layer to drive a streaming GET
+  // response without doing the path-safety dance again. The route owns
+  // mime negotiation, Range / If-None-Match parsing, and the actual
+  // `fs.createReadStream`. We just confirm the file exists and isn't a
+  // directory; the rest is HTTP-layer logic.
+  //
+  // Errors:
+  //   - 41304 FsPathEscapesError      (safety violation)
+  //   - 40409 FsPathNotFoundError     (missing file)
+  //   - 40906 FsIsDirectoryError      (path resolves to a directory)
+  //
+  // No 41302 size cap on download — the whole point of `:download` is
+  // pulling bytes that `:read`'s 10MB cap blocks.
+  // -----------------------------------------------------------------
+
+  async resolveDownload(
+    sessionId: string,
+    relPath: string,
+  ): Promise<FsDownloadResolved> {
+    const session = await this.sessions.get(sessionId);
+    const cwd = session.metadata.cwd;
+    const safe = await resolveSafePath(cwd, relPath);
+    let st: import('node:fs').Stats;
+    try {
+      st = await fs.stat(safe.absolute);
+    } catch (err) {
+      throw mapStatError(err, relPath);
+    }
+    if (st.isDirectory()) {
+      throw new FsIsDirectoryError(relPath);
+    }
+    // Detect binary so we pick a sensible default MIME if the extension
+    // doesn't map to one. We sample 4KB at the front of the file —
+    // mirrors `:read`'s sniff. Cheap enough to do unconditionally.
+    const sampleSize = Math.min(FS_BINARY_SAMPLE_BYTES, st.size);
+    const sample =
+      sampleSize === 0
+        ? Buffer.alloc(0)
+        : await readFileRange(safe.absolute, 0, sampleSize);
+    const isBinary = detectBinary(sample);
+
+    return {
+      absolute: safe.absolute,
+      relative: safe.relative,
+      size: st.size,
+      etag: buildEtag(st),
+      mime: guessMime(safe.relative, isBinary),
+      modifiedAt: new Date(st.mtimeMs),
+    };
   }
 
   // -----------------------------------------------------------------

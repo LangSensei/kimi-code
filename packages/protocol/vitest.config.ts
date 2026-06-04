@@ -2,7 +2,10 @@ import { fileURLToPath } from 'node:url';
 
 import { defineConfig } from 'vitest/config';
 
+import { rawTextPlugin } from '../../build/raw-text-plugin.mjs';
+
 export default defineConfig({
+  plugins: [rawTextPlugin()],
   resolve: {
     alias: {
       '@moonshot-ai/kimi-code-sdk': fileURLToPath(

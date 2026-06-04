@@ -1,5 +1,5 @@
 {
-  "name": "@moonshot-ai/kimi-daemon",
+  "name": "@moonshot-ai/daemon",
   "version": "0.1.0",
   "private": true,
   "description": "Local REST + WebSocket daemon exposing kimi-code SDK over a stable wire protocol.",

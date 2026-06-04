@@ -7,7 +7,7 @@
 
 import type { Command } from 'commander';
 
-import { startDaemon, type DaemonLogLevel } from '@moonshot-ai/kimi-daemon';
+import { startDaemon, type DaemonLogLevel } from '@moonshot-ai/daemon';
 
 const DEFAULT_HOST = '127.0.0.1';
 const DEFAULT_PORT = 7878;

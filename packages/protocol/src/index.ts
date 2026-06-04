@@ -16,3 +16,7 @@ export * from './request-id';
 export * from './events';
 export * from './display';
 export * from './ws-control';
+
+// REST endpoint shapes (per-endpoint Zod schemas + TS types). Mirrors
+// REST.md §3.x; each file under `./rest/` owns ONE endpoint family.
+export * from './rest/meta';

@@ -11,12 +11,14 @@ import {
   type HarnessBridgeOptions,
 } from '@moonshot-ai/services';
 import Fastify from 'fastify';
+import { ulid } from 'ulid';
 
 import { okEnvelope } from './envelope.js';
 import { installErrorHandler } from './error-handler.js';
 import { acquireLock, DaemonLockedError } from './lock.js';
 import { createDaemonLogger, type DaemonLogLevel, type DaemonLogger } from './logger.js';
 import { resolveRequestId } from './request-id.js';
+import { registerMetaRoute } from './routes/meta.js';
 import { DaemonApprovalBroker } from './services/approval-broker.js';
 import { ConnectionRegistry, IConnectionRegistry } from './services/connection-registry.js';
 import { DaemonEventBus } from './services/event-bus.js';
@@ -25,6 +27,7 @@ import { DaemonQuestionBroker } from './services/question-broker.js';
 import { FastifyRestGateway, IRestGateway } from './services/rest-gateway.js';
 import { ISessionClientsService, SessionClientsService } from './services/session-clients.js';
 import { IWSGateway, WSGateway, type WSGatewayOptions } from './services/ws-gateway.js';
+import { getDaemonVersion } from './version.js';
 
 export interface DaemonStartOptions {
   host: string;
@@ -116,6 +119,17 @@ export async function startDaemon(opts: DaemonStartOptions): Promise<RunningDaem
 
   app.get('/v1/healthz', async (req, reply) => {
     return reply.send(okEnvelope({ ok: true }, req.id));
+  });
+
+  // W6.1 / Chain 1 — `/v1/meta`. Pure daemon-self info, no DI needed. Mint
+  // the per-process server_id + boot timestamp once at registration time
+  // (ROADMAP P1.1; REST.md §3.1).
+  const serverId = ulid();
+  const startedAt = new Date().toISOString();
+  registerMetaRoute(app, {
+    daemonVersion: getDaemonVersion(),
+    serverId,
+    startedAt,
   });
 
   // Fastify lazily creates the raw `http.Server`. `WSGateway` (W5.1) needs

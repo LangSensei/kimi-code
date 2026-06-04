@@ -443,6 +443,18 @@ importers:
         specifier: 'catalog:'
         version: 4.3.6
 
+  packages/services:
+    dependencies:
+      '@moonshot-ai/agent-core':
+        specifier: workspace:^
+        version: link:../agent-core
+      '@moonshot-ai/kimi-code-sdk':
+        specifier: workspace:^
+        version: link:../node-sdk
+      '@moonshot-ai/protocol':
+        specifier: workspace:^
+        version: link:../protocol
+
   packages/telemetry: {}
 
 packages:

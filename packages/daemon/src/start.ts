@@ -27,6 +27,7 @@ import { resolveRequestId } from './request-id.js';
 import { registerMessagesRoutes } from './routes/messages.js';
 import { registerMetaRoute } from './routes/meta.js';
 import { registerPromptsRoutes } from './routes/prompts.js';
+import { registerApprovalsRoutes } from './routes/approvals.js';
 import { registerSessionsRoutes } from './routes/sessions.js';
 import { DaemonApprovalBroker } from './services/approval-broker.js';
 import { ConnectionRegistry, IConnectionRegistry } from './services/connection-registry.js';
@@ -174,6 +175,14 @@ export async function startDaemon(opts: DaemonStartOptions): Promise<RunningDaem
   // stream lands on `IEventBus → WS broadcast`. Abort is the REST fallback
   // for the WS abort message handled at `ws/connection.ts` (Chain 4b / W7.3).
   registerPromptsRoutes(app as unknown as Parameters<typeof registerPromptsRoutes>[0], ix);
+  // W8.1 / Chain 5 — register `/v1/sessions/{sid}/approvals/{aid}` route.
+  // The reverse-RPC path: agent-core → bridge → DaemonApprovalBroker → WS
+  // `event.approval.requested`. The REST handler completes the round-trip
+  // by calling `IApprovalBroker.resolve(aid, body)`.
+  registerApprovalsRoutes(
+    app as unknown as Parameters<typeof registerApprovalsRoutes>[0],
+    ix,
+  );
 
   // Fastify lazily creates the raw `http.Server`. `WSGateway` (W5.1) needs
   // `app.server` to attach an `'upgrade'` listener — `app.ready()` populates
@@ -216,12 +225,14 @@ export async function startDaemon(opts: DaemonStartOptions): Promise<RunningDaem
       a.get(ISessionClientsService);
 
       services.set(IEventBus, new DaemonEventBus(log, a.get(ISessionClientsService)));
-      services.set(IApprovalBroker, new DaemonApprovalBroker(log));
-      services.set(IQuestionBroker, new DaemonQuestionBroker(log));
+      // Touch the event bus BEFORE constructing brokers so brokers can hold a
+      // reference for broadcast (W8.1 / Chain 5).
+      const eventBus = a.get(IEventBus) as DaemonEventBus;
+      services.set(IApprovalBroker, new DaemonApprovalBroker(log, eventBus));
+      services.set(IQuestionBroker, new DaemonQuestionBroker(log, eventBus));
 
       // Touch the brokers in order so they're recorded for reverse teardown
       // (Question → Approval → EventBus dispose direction).
-      const eventBus = a.get(IEventBus) as DaemonEventBus;
       a.get(IApprovalBroker);
       a.get(IQuestionBroker);
 

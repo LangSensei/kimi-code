@@ -214,63 +214,129 @@ describe('DaemonEventBus (W5.2 — WS broadcaster)', () => {
   });
 });
 
-describe('DaemonApprovalBroker (stub)', () => {
-  it('settles request() via resolve(id, response) using toolCallId as the key', async () => {
-    const broker = new DaemonApprovalBroker(testLogger);
+describe('DaemonApprovalBroker (W8.1 / Chain 5 — broadcasts + resolve-by-approval_id)', () => {
+  function makeBrokerWithBus(opts?: { timeoutMs?: number }): {
+    broker: DaemonApprovalBroker;
+    bus: DaemonEventBus;
+    clients: FakeSessionClients;
+    conn: ReturnType<typeof fakeConn>;
+  } {
+    const clients = new FakeSessionClients();
+    const conn = fakeConn('conn_subscriber');
+    clients.subscribe(conn, 'sess_1');
+    const bus = new DaemonEventBus(testLogger, clients);
+    const broker = new DaemonApprovalBroker(testLogger, bus, opts);
+    return { broker, bus, clients, conn };
+  }
+
+  function extractApprovalId(sentFrames: unknown[]): string | undefined {
+    for (const frame of sentFrames) {
+      const env = frame as { type: string; payload: { approval_id?: string } };
+      if (env.type === 'event.approval.requested' && env.payload.approval_id) {
+        return env.payload.approval_id;
+      }
+    }
+    return undefined;
+  }
+
+  it('broadcasts event.approval.requested AND settles via resolve(approval_id, response)', async () => {
+    const { broker, bus, conn } = makeBrokerWithBus();
     const pending = broker.request({
       sessionId: 'sess_1',
       agentId: 'agent_1',
       toolCallId: 'tc_approval_1',
+      toolName: 'shell.run',
+      action: 'Run',
+      display: { kind: 'generic', summary: 'test' },
     } as Parameters<typeof broker.request>[0]);
 
+    // Subscriber sees the broadcast — extract the daemon-minted approval_id.
+    const approvalId = extractApprovalId(conn.sent);
+    expect(approvalId).toBeDefined();
+    expect(broker.isPending(approvalId!)).toBe(true);
+
     const response: ApprovalResponse = { decision: 'approved' };
-    broker.resolve('tc_approval_1', response);
+    broker.resolve(approvalId!, response);
     await expect(pending).resolves.toEqual(response);
 
+    // Resolved broadcast must follow.
+    const resolvedFrame = conn.sent.find(
+      (f) => (f as { type: string }).type === 'event.approval.resolved',
+    );
+    expect(resolvedFrame).toBeDefined();
+    expect(broker.isPending(approvalId!)).toBe(false);
+    expect(broker.isRecentlyResolved(approvalId!)).toBe(true);
+
     broker.dispose();
+    bus.dispose();
   });
 
-  it('rejects with timeout error after the configured timeoutMs', async () => {
-    const broker = new DaemonApprovalBroker(testLogger, { timeoutMs: 30 });
+  it('rejects with ApprovalExpiredError + broadcasts event.approval.expired after timeoutMs', async () => {
+    const { broker, bus, conn } = makeBrokerWithBus({ timeoutMs: 30 });
     const pending = broker.request({
       sessionId: 'sess_1',
       agentId: 'agent_1',
       toolCallId: 'tc_timeout',
+      toolName: 'shell.run',
+      action: 'Run',
+      display: { kind: 'generic', summary: 'test' },
     } as Parameters<typeof broker.request>[0]);
 
-    await expect(pending).rejects.toThrow(/timed out after 30ms/);
+    await expect(pending).rejects.toMatchObject({
+      name: 'ApprovalExpiredError',
+    });
+    const expiredFrame = conn.sent.find(
+      (f) => (f as { type: string }).type === 'event.approval.expired',
+    );
+    expect(expiredFrame).toBeDefined();
     broker.dispose();
+    bus.dispose();
   });
 
   it('dispose rejects all pending requests with "daemon shutting down"', async () => {
-    const broker = new DaemonApprovalBroker(testLogger);
+    const { broker, bus } = makeBrokerWithBus();
     const p1 = broker.request({
-      sessionId: 's',
+      sessionId: 'sess_1',
       agentId: 'a',
       toolCallId: 'tc_a',
+      toolName: 't',
+      action: 'a',
+      display: { kind: 'generic', summary: 'g' },
     } as Parameters<typeof broker.request>[0]);
     const p2 = broker.request({
-      sessionId: 's',
+      sessionId: 'sess_1',
       agentId: 'a',
       toolCallId: 'tc_b',
+      toolName: 't',
+      action: 'a',
+      display: { kind: 'generic', summary: 'g' },
     } as Parameters<typeof broker.request>[0]);
 
     broker.dispose();
     await expect(p1).rejects.toThrow(/daemon shutting down/);
     await expect(p2).rejects.toThrow(/daemon shutting down/);
+    bus.dispose();
   });
 
-  it('resolve() for an unknown id is a no-op', () => {
-    const broker = new DaemonApprovalBroker(testLogger);
-    // Doesn't throw.
+  it('resolve() for an unknown id is a no-op (REST route handles 40404 via isPending)', () => {
+    const { broker, bus } = makeBrokerWithBus();
     broker.resolve('does-not-exist', { decision: 'approved' });
+    expect(broker.isPending('does-not-exist')).toBe(false);
     broker.dispose();
+    bus.dispose();
   });
 });
 
 describe('DaemonQuestionBroker (stub)', () => {
+  function makeQuestionBroker(): { broker: DaemonQuestionBroker; bus: DaemonEventBus } {
+    const clients = new FakeSessionClients();
+    const bus = new DaemonEventBus(testLogger, clients);
+    const broker = new DaemonQuestionBroker(testLogger, bus);
+    return { broker, bus };
+  }
+
   it('settles request() via resolve(id, answers)', async () => {
-    const broker = new DaemonQuestionBroker(testLogger);
+    const { broker, bus } = makeQuestionBroker();
     const pending = broker.request({
       sessionId: 's',
       agentId: 'a',
@@ -282,10 +348,11 @@ describe('DaemonQuestionBroker (stub)', () => {
     await expect(pending).resolves.toEqual(response);
 
     broker.dispose();
+    bus.dispose();
   });
 
   it('dismiss(id) resolves the Promise with null per SCHEMAS §6.3', async () => {
-    const broker = new DaemonQuestionBroker(testLogger);
+    const { broker, bus } = makeQuestionBroker();
     const pending = broker.request({
       sessionId: 's',
       agentId: 'a',
@@ -295,10 +362,11 @@ describe('DaemonQuestionBroker (stub)', () => {
     broker.dismiss('tc_dismiss');
     await expect(pending).resolves.toBeNull();
     broker.dispose();
+    bus.dispose();
   });
 
   it('dispose rejects pending question Promises', async () => {
-    const broker = new DaemonQuestionBroker(testLogger);
+    const { broker, bus } = makeQuestionBroker();
     const pending = broker.request({
       sessionId: 's',
       agentId: 'a',
@@ -307,6 +375,7 @@ describe('DaemonQuestionBroker (stub)', () => {
 
     broker.dispose();
     await expect(pending).rejects.toThrow(/daemon shutting down/);
+    bus.dispose();
   });
 });
 
@@ -314,8 +383,8 @@ describe('DI graph — broker resolution through the container', () => {
   it('resolves broker decorators against the same instances registered in the collection', () => {
     const clients = new FakeSessionClients();
     const eventBus = new DaemonEventBus(testLogger, clients);
-    const approval = new DaemonApprovalBroker(testLogger);
-    const question = new DaemonQuestionBroker(testLogger);
+    const approval = new DaemonApprovalBroker(testLogger, eventBus);
+    const question = new DaemonQuestionBroker(testLogger, eventBus);
 
     // We don't need a HarnessBridge for this — just check the wiring symmetry.
     const collection = new ServiceCollection(

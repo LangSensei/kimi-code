@@ -13,7 +13,7 @@
 import { ulid } from 'ulid';
 
 import { Disposable } from '@moonshot-ai/agent-core';
-import { IQuestionBroker, type QuestionRequest, type QuestionResult } from '@moonshot-ai/services';
+import { IQuestionBroker, IEventBus, type QuestionRequest, type QuestionResult } from '@moonshot-ai/services';
 
 import type { ILogger } from './logger.js';
 
@@ -38,6 +38,8 @@ export class DaemonQuestionBroker extends Disposable implements IQuestionBroker 
 
   constructor(
     private readonly logger: ILogger,
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars -- W8.2 will use this
+    private readonly _eventBus: IEventBus,
     options: DaemonQuestionBrokerOptions = {},
   ) {
     super();

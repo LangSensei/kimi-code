@@ -35,6 +35,15 @@ export type {
   SyntheticPromptAbortedEvent,
   SyntheticPromptCompletedEvent,
 } from './impls/prompt-service-impl';
+
+// Adapter helpers (protocol wire shape ↔ in-process SDK shape). One file per
+// reverse-RPC interaction (W8.1: approval, W8.2: question). Daemon REST
+// handlers + brokers consume these.
+export {
+  toAgentCoreResponse as approvalToAgentCoreResponse,
+  toBrokerRequest as approvalToBrokerRequest,
+  type ToBrokerRequestParams as ApprovalToBrokerRequestParams,
+} from './adapter/approval-adapter';
 // NOTE: `registerHarnessBridge` (./bridge/lifecycle.ts) is intentionally not
 // re-exported. `defaultServicesModule()` is the canonical wiring path; the
 // registry-style helper exists only for legacy side-effect-on-import contexts.

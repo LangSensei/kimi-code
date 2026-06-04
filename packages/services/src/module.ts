@@ -31,12 +31,16 @@ import {
 } from '@moonshot-ai/agent-core';
 
 import { HarnessBridge, IHarnessBridge } from './bridge/harness-bridge';
+import { McpServiceImpl } from './impls/mcp-service-impl';
 import { MessageServiceImpl } from './impls/message-service-impl';
 import { PromptServiceImpl } from './impls/prompt-service-impl';
 import { SessionServiceImpl } from './impls/session-service-impl';
+import { ToolServiceImpl } from './impls/tool-service-impl';
+import { IMcpService } from './interfaces/mcp-service';
 import { IMessageService } from './interfaces/message-service';
 import { IPromptService } from './interfaces/prompt-service';
 import { ISessionService } from './interfaces/session-service';
+import { IToolService } from './interfaces/tool-service';
 
 export type ServiceModuleEntry = readonly [
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -67,5 +71,10 @@ export function defaultServicesModule(): ReadonlyArray<ServiceModuleEntry> {
     // `prompt.completed` / `prompt.aborted` from `turn.ended`). Same descriptor
     // shape as the others — daemon does manual wiring in start.ts.
     [IPromptService, new SyncDescriptor(PromptServiceImpl), InstantiationType.Eager],
+    // W9.1 / Chain 7 — `IToolService` + `IMcpService`. Both depend only on
+    // `IHarnessBridge`; daemon's `start.ts` wires them after `IPromptService`
+    // so reverse-dispose closes them before the bridge.
+    [IToolService, new SyncDescriptor(ToolServiceImpl), InstantiationType.Eager],
+    [IMcpService, new SyncDescriptor(McpServiceImpl), InstantiationType.Eager],
   ] as const;
 }

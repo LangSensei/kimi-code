@@ -42,6 +42,7 @@ import type { IInstantiationService } from '@moonshot-ai/agent-core';
 
 import { errEnvelope, okEnvelope } from '../envelope.js';
 import { validateBody, validateParams } from '../middleware/validate.js';
+import { parseActionSuffix } from './action-suffix.js';
 
 interface PromptRouteHost {
   post(
@@ -94,7 +95,8 @@ export function registerPromptsRoutes(
   // colon-prefixed param (`:prompt_id:abort` parses ambiguously). REST.md
   // §3.5 specifies the action-suffix syntax `{prompt_id}:abort`. We register
   // the route by capturing the tail segment (`:tail`) and verifying it ends
-  // with `:abort`; the actual prompt id is the leading portion.
+  // with `:abort` via the shared `parseActionSuffix` helper (4th call site
+  // shared since W9.1).
   app.post(
     '/v1/sessions/:session_id/prompts/:tail',
     { preHandler: [] },
@@ -104,8 +106,19 @@ export function registerPromptsRoutes(
           session_id: string;
           tail: string;
         };
-        const idx = tail.lastIndexOf(':');
-        if (idx <= 0 || tail.slice(idx + 1) !== 'abort') {
+        const parsed = parseActionSuffix({
+          tail,
+          allowedActions: ['abort'] as const,
+          resourceLabel: 'prompt',
+        });
+        if (parsed.kind === 'invalid') {
+          reply.send(
+            errEnvelope(ErrorCode.VALIDATION_FAILED, parsed.reason, req.id),
+          );
+          return;
+        }
+        // The prompts route does not accept a bare prompt_id; only :abort.
+        if (parsed.kind === 'bare') {
           reply.send(
             errEnvelope(
               ErrorCode.VALIDATION_FAILED,
@@ -115,7 +128,7 @@ export function registerPromptsRoutes(
           );
           return;
         }
-        const prompt_id = tail.slice(0, idx);
+        const prompt_id = parsed.id;
         if (!session_id || !prompt_id) {
           reply.send(
             errEnvelope(ErrorCode.VALIDATION_FAILED, 'invalid path params', req.id),

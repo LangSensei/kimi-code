@@ -7,13 +7,17 @@ import {
   IApprovalBroker,
   IEventBus,
   IHarnessBridge,
+  IMcpService,
   IMessageService,
   IPromptService,
   IQuestionBroker,
   ISessionService,
+  IToolService,
+  McpServiceImpl,
   MessageServiceImpl,
   PromptServiceImpl,
   SessionServiceImpl,
+  ToolServiceImpl,
   type HarnessBridgeOptions,
 } from '@moonshot-ai/services';
 import Fastify from 'fastify';
@@ -30,6 +34,7 @@ import { registerPromptsRoutes } from './routes/prompts.js';
 import { registerApprovalsRoutes } from './routes/approvals.js';
 import { registerQuestionsRoutes } from './routes/questions.js';
 import { registerSessionsRoutes } from './routes/sessions.js';
+import { registerToolsRoutes } from './routes/tools.js';
 import { DaemonApprovalBroker } from './services/approval-broker.js';
 import { ConnectionRegistry, IConnectionRegistry } from './services/connection-registry.js';
 import { DaemonEventBus } from './services/event-bus.js';
@@ -192,6 +197,14 @@ export async function startDaemon(opts: DaemonStartOptions): Promise<RunningDaem
     app as unknown as Parameters<typeof registerQuestionsRoutes>[0],
     ix,
   );
+  // W9.1 / Chain 7 — register `/v1/tools` + `/v1/mcp/servers*` routes.
+  // Read-only `getTools` + `listMcpServers` plus `:restart` action — the 4th
+  // call site of the `:tail` action-suffix pattern, now extracted into
+  // `routes/action-suffix.ts`.
+  registerToolsRoutes(
+    app as unknown as Parameters<typeof registerToolsRoutes>[0],
+    ix,
+  );
 
   // Fastify lazily creates the raw `http.Server`. `WSGateway` (W5.1) needs
   // `app.server` to attach an `'upgrade'` listener — `app.ready()` populates
@@ -328,6 +341,18 @@ export async function startDaemon(opts: DaemonStartOptions): Promise<RunningDaem
         abort: (sid, pid) => promptService.abort(sid, pid),
         currentSeq: (sid) => (eventBus as DaemonEventBus).currentSeq(sid),
       });
+
+      // W9.1 / Chain 7 — IToolService + IMcpService. Both depend only on the
+      // bridge. Construction order: [..., IPromptService, IToolService,
+      // IMcpService]. Reverse dispose runs IMcpService FIRST among the new
+      // services, then IToolService, then IPromptService — all BEFORE the
+      // bridge.
+      const toolService = ix.createInstance(ToolServiceImpl, a.get(IHarnessBridge));
+      services.set(IToolService, toolService);
+      a.get(IToolService);
+      const mcpService = ix.createInstance(McpServiceImpl, a.get(IHarnessBridge));
+      services.set(IMcpService, mcpService);
+      a.get(IMcpService);
 
       return built;
     });

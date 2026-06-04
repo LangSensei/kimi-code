@@ -46,6 +46,7 @@ import type { IInstantiationService } from '@moonshot-ai/agent-core';
 
 import { errEnvelope, okEnvelope } from '../envelope.js';
 import { validateParams } from '../middleware/validate.js';
+import { parseActionSuffix } from './action-suffix.js';
 import { DaemonQuestionBroker } from '../services/question-broker.js';
 
 interface QuestionRouteHost {
@@ -76,37 +77,21 @@ export function registerQuestionsRoutes(
     },
     async (req, reply) => {
       const { tail } = req.params as { session_id: string; tail: string };
-
-      // Split `<question_id>[:dismiss]`. lastIndexOf so a colon inside the
-      // question_id (unlikely but possible) doesn't break parsing — we ONLY
-      // treat a trailing `:dismiss` as the action.
-      const idx = tail.lastIndexOf(':');
-      let questionId: string;
-      let action: 'resolve' | 'dismiss';
-      if (idx <= 0) {
-        // No trailing action → resolve.
-        questionId = tail;
-        action = 'resolve';
-      } else {
-        const suffix = tail.slice(idx + 1);
-        if (suffix === 'dismiss') {
-          questionId = tail.slice(0, idx);
-          action = 'dismiss';
-        } else if (suffix === '') {
-          // Trailing colon with no action — treat the whole tail as id.
-          questionId = tail;
-          action = 'resolve';
-        } else {
-          reply.send(
-            errEnvelope(
-              ErrorCode.VALIDATION_FAILED,
-              `unsupported action: ${tail}`,
-              req.id,
-            ),
-          );
-          return;
-        }
+      const parsed = parseActionSuffix({
+        tail,
+        allowedActions: ['dismiss'] as const,
+        defaultAction: 'resolve',
+        resourceLabel: 'question',
+      });
+      if (parsed.kind === 'invalid') {
+        reply.send(
+          errEnvelope(ErrorCode.VALIDATION_FAILED, parsed.reason, req.id),
+        );
+        return;
       }
+      const questionId = parsed.id;
+      const action: 'resolve' | 'dismiss' =
+        parsed.kind === 'bare' ? 'resolve' : parsed.action;
 
       if (!questionId) {
         reply.send(
@@ -157,9 +142,9 @@ export function registerQuestionsRoutes(
       // action === 'resolve' — validate body manually (we can't use the Zod
       // preHandler here because the route shape is generic over `:tail` and
       // the dismiss path uses an empty body).
-      const parsed = questionResolveRequestSchema.safeParse(req.body);
-      if (!parsed.success) {
-        const details = parsed.error.issues.map((issue) => ({
+      const bodyParse = questionResolveRequestSchema.safeParse(req.body);
+      if (!bodyParse.success) {
+        const details = bodyParse.error.issues.map((issue) => ({
           path: issue.path.join('.'),
           message: issue.message,
         }));
@@ -179,7 +164,7 @@ export function registerQuestionsRoutes(
         return;
       }
 
-      const body = parsed.data as QuestionResolveRequest;
+      const body = bodyParse.data as QuestionResolveRequest;
       const inProc = questionToAgentCoreResponse(body);
       broker.resolve(questionId, inProc);
       broker.markResolved(questionId);

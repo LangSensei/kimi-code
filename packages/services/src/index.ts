@@ -35,6 +35,8 @@ export type {
   SyntheticPromptAbortedEvent,
   SyntheticPromptCompletedEvent,
 } from './impls/prompt-service-impl';
+export { ToolServiceImpl } from './impls/tool-service-impl';
+export { McpServiceImpl } from './impls/mcp-service-impl';
 
 // Adapter helpers (protocol wire shape ↔ in-process SDK shape). One file per
 // reverse-RPC interaction (W8.1: approval, W8.2: question). Daemon REST
@@ -50,6 +52,12 @@ export {
   dismissedResult as questionDismissedResult,
   type QuestionToBrokerRequestParams,
 } from './adapter/question-adapter';
+// W9.1 / Chain 7 — Tool + MCP adapter.
+export {
+  toProtocolTool,
+  toProtocolMcpServer,
+  type AgentCoreToolInfoLike,
+} from './adapter/tool-adapter';
 // NOTE: `registerHarnessBridge` (./bridge/lifecycle.ts) is intentionally not
 // re-exported. `defaultServicesModule()` is the canonical wiring path; the
 // registry-style helper exists only for legacy side-effect-on-import contexts.

@@ -27,3 +27,5 @@ export type {
   IPromptLifecycleObserver,
   PromptAbortResult,
 } from './prompt-service';
+export { IToolService } from './tool-service';
+export { IMcpService, McpServerNotFoundError } from './mcp-service';

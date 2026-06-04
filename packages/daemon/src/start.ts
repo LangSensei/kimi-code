@@ -1,6 +1,7 @@
 import Fastify from 'fastify';
 
 import { okEnvelope } from './envelope.js';
+import { installErrorHandler } from './error-handler.js';
 import { acquireLock, DaemonLockedError } from './lock.js';
 import { createDaemonLogger, type DaemonLogLevel, type DaemonLogger } from './logger.js';
 import { resolveRequestId } from './request-id.js';
@@ -53,6 +54,7 @@ export async function startDaemon(opts: DaemonStartOptions): Promise<RunningDaem
     disableRequestLogging: false,
     genReqId: (req) => resolveRequestId(req.headers),
   });
+  installErrorHandler(app);
 
   app.get('/v1/healthz', async (req, reply) => {
     return reply.send(okEnvelope({ ok: true }, req.id));

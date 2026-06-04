@@ -323,6 +323,9 @@ importers:
 
   packages/daemon:
     dependencies:
+      '@moonshot-ai/protocol':
+        specifier: workspace:^
+        version: link:../protocol
       fastify:
         specifier: ^5.1.0
         version: 5.8.5

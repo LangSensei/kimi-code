@@ -1,20 +1,14 @@
 /**
- * Feishu-style response envelope.
+ * Re-export the envelope helpers from `@moonshot-ai/protocol`.
  *
- * All REST responses share this shape — HTTP status is always 200, business
- * outcome lives in `code`. See PLAN.md §P1.
+ * W4.3 (P0.13) consolidates the wire-shape source-of-truth in protocol. The
+ * daemon previously hand-rolled `okEnvelope` / `errEnvelope` / `Envelope`
+ * with byte-identical output to protocol's helpers (verified by W1 reviewer
+ * against packages/protocol/src/__tests__/envelope.test.ts); flipping the
+ * import preserves field order and JSON output exactly.
+ *
+ * Keep this file as a re-export shim (not a direct re-export from the package
+ * barrel) so downstream `from './envelope'` imports inside the daemon stay
+ * stable and don't all need to be touched.
  */
-export interface Envelope<T> {
-  code: number;
-  msg: string;
-  data: T | null;
-  request_id: string;
-}
-
-export function okEnvelope<T>(data: T, requestId: string): Envelope<T> {
-  return { code: 0, msg: 'success', data, request_id: requestId };
-}
-
-export function errEnvelope(code: number, msg: string, requestId: string): Envelope<null> {
-  return { code, msg, data: null, request_id: requestId };
-}
+export { okEnvelope, errEnvelope, type Envelope } from '@moonshot-ai/protocol';

@@ -1,7 +1,7 @@
 /**
- * WS envelope helpers (W5.1+W5.2 / P0.15+P0.16) — thin builders around the
- * `@moonshot-ai/protocol` schemas so `WsConnection` and `DaemonEventBus`
- * don't both re-implement the wire shape (WS.md §2).
+ * WS envelope helpers (W5.1+W5.2+W5.3 / P0.15+P0.16+P0.17) — thin builders
+ * around the `@moonshot-ai/protocol` schemas so `WsConnection` and
+ * `DaemonEventBus` don't both re-implement the wire shape (WS.md §2).
  *
  * **W5.1**: `server_hello`, `ping`, `ack`.
  * **W5.2**: + `event` envelope helper.
@@ -13,6 +13,8 @@
  *                  namespace, 0=success), `msg`, and `payload`.
  * Per WS.md §2:    `event` envelope carries `seq` (per-session monotonic),
  *                  `session_id`, `timestamp`, `payload` (the agent-core Event).
+ * Per WS.md §3.6:  `resync_required` carries `session_id`, `reason`
+ *                  ('buffer_overflow' | 'session_recreated'), and `current_seq`.
  *
  * Outbound payloads go straight to `JSON.stringify` — no Zod re-validation on
  * the outbound path (PLAN D3: high-frequency events are unchecked).
@@ -112,5 +114,38 @@ export function buildEventEnvelope(
     session_id: sessionId,
     timestamp: new Date().toISOString(),
     payload: event,
+  };
+}
+
+/**
+ * WS.md §3.6: `resync_required` system message (S→C). Sent when the
+ * client's claimed `last_seq` for a session is older than the ring buffer
+ * retains (`lastSeq + 1 < oldestSeq`). The client should drop its local
+ * cache for that session and `GET /v1/sessions/{id}/messages` to rebuild,
+ * then re-`subscribe` with `last_seq_by_session[sid] = current_seq`.
+ *
+ * `reason` is always `'buffer_overflow'` in Stage 1; `'session_recreated'`
+ * is reserved for a later phase that handles session deletion / re-creation
+ * with the same id.
+ */
+export interface ResyncRequiredFrame {
+  type: 'resync_required';
+  timestamp: string;
+  payload: {
+    session_id: string;
+    reason: 'buffer_overflow' | 'session_recreated';
+    current_seq: number;
+  };
+}
+
+export function buildResyncRequired(
+  sessionId: string,
+  reason: 'buffer_overflow' | 'session_recreated',
+  currentSeq: number,
+): ResyncRequiredFrame {
+  return {
+    type: 'resync_required',
+    timestamp: new Date().toISOString(),
+    payload: { session_id: sessionId, reason, current_seq: currentSeq },
   };
 }

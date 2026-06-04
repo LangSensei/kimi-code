@@ -174,7 +174,7 @@ export async function startDaemon(opts: DaemonStartOptions): Promise<RunningDaem
 
       // Touch the brokers in order so they're recorded for reverse teardown
       // (Question → Approval → EventBus dispose direction).
-      a.get(IEventBus);
+      const eventBus = a.get(IEventBus) as DaemonEventBus;
       a.get(IApprovalBroker);
       a.get(IQuestionBroker);
 
@@ -188,6 +188,7 @@ export async function startDaemon(opts: DaemonStartOptions): Promise<RunningDaem
         a.get(IRestGateway),
         a.get(IConnectionRegistry),
         a.get(ISessionClientsService),
+        eventBus,
         a.get(ILogger),
         opts.wsGatewayOptions ?? {},
       );

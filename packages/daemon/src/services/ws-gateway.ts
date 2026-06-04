@@ -40,6 +40,7 @@ import { Disposable, createDecorator } from '@moonshot-ai/agent-core';
 import { WebSocketServer, type WebSocket } from 'ws';
 
 import type { IConnectionRegistry } from './connection-registry.js';
+import type { DaemonEventBus } from './event-bus.js';
 import type { ILogger } from './logger.js';
 import type { IRestGateway } from './rest-gateway.js';
 import type { ISessionClientsService } from './session-clients.js';
@@ -78,6 +79,7 @@ export class WSGateway extends Disposable implements IWSGateway {
     private readonly restGateway: IRestGateway,
     private readonly registry: IConnectionRegistry,
     private readonly sessionClients: ISessionClientsService,
+    private readonly eventBus: DaemonEventBus,
     private readonly logger: ILogger,
     private readonly options: WSGatewayOptions = {},
   ) {
@@ -106,6 +108,7 @@ export class WSGateway extends Disposable implements IWSGateway {
       socket,
       logger: this.logger,
       sessionClients: this.sessionClients,
+      eventBus: this.eventBus,
       pingIntervalMs: this.options.pingIntervalMs,
       pongTimeoutMs: this.options.pongTimeoutMs,
       serverId: this.options.serverId,

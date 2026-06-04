@@ -38,13 +38,43 @@ import {
 import type { ILogger } from '../services/logger.js';
 import type { ISessionClientsService } from '../services/session-clients.js';
 
-import { buildAck, buildPing, buildServerHello } from './protocol.js';
+import {
+  buildAck,
+  buildPing,
+  buildResyncRequired,
+  buildServerHello,
+  type EventEnvelope,
+} from './protocol.js';
+
+/**
+ * Subset of `DaemonEventBus` consumed by `WsConnection` for the W5.3 replay
+ * path. Keeping it as a structural interface lets tests pass a stub without
+ * a full event bus, and prevents `WsConnection` from circular-importing
+ * `DaemonEventBus` (which itself imports types from this file via
+ * `protocol.ts`).
+ *
+ * `events`: list of buffered envelopes with `seq > lastSeq`, in order.
+ * `resyncRequired`: true iff the buffer evicted past the client's gap.
+ * `currentSeq`: highest dispatched seq for the session (0 if never published).
+ */
+export interface BufferReplaySource {
+  getBufferedSince(
+    sessionId: string,
+    lastSeq: number,
+  ): {
+    events: Array<{ seq: number; envelope: EventEnvelope }>;
+    resyncRequired: boolean;
+    currentSeq: number;
+  };
+}
 
 export interface WsConnectionOptions {
   socket: WebSocket;
   logger: ILogger;
   /** Per-session subscriber index — populated by `subscribe` / `unsubscribe` (W5.2). */
   sessionClients: ISessionClientsService;
+  /** Ring-buffer replay source — `DaemonEventBus` in prod, stub in tests (W5.3). */
+  eventBus: BufferReplaySource;
   /** Server ID echoed in `server_hello.payload.server_id` (defaults to a fresh ULID). */
   serverId?: string;
   /** ms between server pings. Default 30_000 (WS.md §1.3). */
@@ -75,6 +105,7 @@ export class WsConnection {
   private readonly socket: WebSocket;
   private readonly logger: ILogger;
   private readonly sessionClients: ISessionClientsService;
+  private readonly eventBus: BufferReplaySource;
   private readonly pingIntervalMs: number;
   private readonly pongTimeoutMs: number;
   private readonly maxEventBufferSize: number;
@@ -89,6 +120,7 @@ export class WsConnection {
     this.socket = opts.socket;
     this.logger = opts.logger.child({ connId: this.id });
     this.sessionClients = opts.sessionClients;
+    this.eventBus = opts.eventBus;
     this.pingIntervalMs = opts.pingIntervalMs ?? DEFAULT_PING_INTERVAL_MS;
     this.pongTimeoutMs = opts.pongTimeoutMs ?? DEFAULT_PONG_TIMEOUT_MS;
     this.maxEventBufferSize = opts.maxEventBufferSize ?? DEFAULT_MAX_EVENT_BUFFER;
@@ -154,37 +186,91 @@ export class WsConnection {
 
   private onClientHello(msg: ClientHelloMessage): void {
     this.gotClientHello = true;
-    const { subscriptions } = msg.payload;
+    const { subscriptions, last_seq_by_session } = msg.payload;
     const accepted: string[] = [];
+    const resyncRequired: string[] = [];
+
+    // 1) Subscribe to every session in `subscriptions` FIRST so any concurrent
+    //    publish lands on us before we start the replay loop (which can take
+    //    multiple ms for a 1000-event session).
     for (const sid of subscriptions) {
       this.subscribe(sid);
       accepted.push(sid);
     }
+
+    // 2) Replay missed events. WS.md §3.2: for each (sid, lastSeq) entry,
+    //    ask EventBus for events > lastSeq. If the buffer evicted past that
+    //    point → send a `resync_required` frame and mark the sid in the ack.
+    //    Otherwise send each missed event in order on this single connection.
+    if (last_seq_by_session) {
+      for (const [sid, lastSeq] of Object.entries(last_seq_by_session)) {
+        this.lastSeqBySession.set(sid, lastSeq);
+        // Ensure subscribed even if not in `subscriptions` array — WS.md §3.2
+        // says `last_seq_by_session[sid]` implies interest in `sid`.
+        if (!this.subscriptions.has(sid)) {
+          this.subscribe(sid);
+          accepted.push(sid);
+        }
+        const result = this.eventBus.getBufferedSince(sid, lastSeq);
+        if (result.resyncRequired) {
+          this.send(buildResyncRequired(sid, 'buffer_overflow', result.currentSeq));
+          resyncRequired.push(sid);
+        } else {
+          for (const entry of result.events) {
+            this.send(entry.envelope);
+          }
+        }
+      }
+    }
+
     this.logger.info(
-      { acceptedCount: accepted.length },
+      {
+        acceptedCount: accepted.length,
+        resyncRequiredCount: resyncRequired.length,
+      },
       'client hello',
     );
-    // W5.3 will fill in `resync_required` based on `last_seq_by_session`.
     this.send(
       buildAck(msg.id, 0, 'success', {
         accepted_subscriptions: accepted,
-        resync_required: [],
+        resync_required: resyncRequired,
       }),
     );
   }
 
   private onSubscribe(msg: SubscribeMessage): void {
-    const { session_ids } = msg.payload;
+    const { session_ids, last_seq_by_session } = msg.payload;
     const accepted: string[] = [];
+    const resyncRequired: string[] = [];
+
     for (const sid of session_ids) {
       this.subscribe(sid);
       accepted.push(sid);
     }
+
+    // `subscribe` also supports per-session `last_seq` for mid-session
+    // resync (e.g. client reconnects and adds a session via subscribe rather
+    // than via client_hello). Same replay-or-resync logic.
+    if (last_seq_by_session) {
+      for (const [sid, lastSeq] of Object.entries(last_seq_by_session)) {
+        this.lastSeqBySession.set(sid, lastSeq);
+        const result = this.eventBus.getBufferedSince(sid, lastSeq);
+        if (result.resyncRequired) {
+          this.send(buildResyncRequired(sid, 'buffer_overflow', result.currentSeq));
+          resyncRequired.push(sid);
+        } else {
+          for (const entry of result.events) {
+            this.send(entry.envelope);
+          }
+        }
+      }
+    }
+
     this.send(
       buildAck(msg.id, 0, 'success', {
         accepted,
         not_found: [],
-        resync_required: [],
+        resync_required: resyncRequired,
       }),
     );
   }

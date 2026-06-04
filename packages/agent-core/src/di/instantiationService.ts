@@ -4,10 +4,11 @@
  *
  * - W2.2: basic single-level container.
  * - W2.3: `createChild` scopes + `dispose` lifecycle.
- * - W2.4: cyclic dependency detection (lands next commit).
+ * - W2.4: cyclic dependency detection across the parent chain.
  */
 
 import { SyncDescriptor } from './descriptors';
+import { CyclicDependencyError } from './errors';
 import type {
   IInstantiationService,
   ServiceCollectionLike,
@@ -37,6 +38,18 @@ export class InstantiationService implements IInstantiationService {
 
   /** Live children created via `createChild`. Disposed transitively. */
   protected readonly _children = new Set<InstantiationService>();
+
+  /**
+   * Per-tree construction stack (only mutated/read on the ROOT container of
+   * the tree). Tracks ids currently mid-construction across the entire
+   * parent/child tree, so a cycle that crosses container boundaries is still
+   * caught.
+   *
+   * Order matters: we keep an array (not a set) so the `path` reported by
+   * `CyclicDependencyError` reflects the actual construction sequence.
+   */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private readonly _inProgress: ServiceIdentifier<any>[] = [];
 
   private _disposed = false;
 
@@ -137,6 +150,11 @@ export class InstantiationService implements IInstantiationService {
    * chain if not registered locally. Construction happens in the OWNING
    * container so its cache holds the singleton.
    *
+   * Cycle detection: a tree-wide in-progress stack lives on the ROOT
+   * container, so cycles that cross container boundaries (e.g. parent has
+   * `A→B`; child has `B→A`) are still caught. The stack mutation is
+   * exception-safe via try/finally.
+   *
    * TODO(later phase): honour `SyncDescriptor.supportsDelayedInstantiation` by
    * returning a Proxy that defers construction until the first method call.
    * Today we treat Delayed as Eager.
@@ -158,18 +176,45 @@ export class InstantiationService implements IInstantiationService {
       throw new Error(`No service registered for identifier '${String(id)}'`);
     }
 
-    let instance: T;
-    if (localEntry instanceof SyncDescriptor) {
-      // Eager construction with static args. Constructor-arg DI injection
-      // lands in a later phase.
-      instance = new localEntry.ctor(...localEntry.staticArguments) as T;
-    } else {
-      // Pre-built instance shorthand — accepted by `ServiceCollection`.
-      instance = localEntry as T;
+    // Cycle detection against the tree-wide stack.
+    const root = this._root();
+    if (root._inProgress.includes(id)) {
+      // Construct the human path: existing stack + the repeated id at the end.
+      const path = [...root._inProgress, id].map((x) => String(x));
+      throw new CyclicDependencyError(path);
     }
-    this._instances.set(id, instance);
-    this._constructionOrder.push(id);
-    return instance;
+    root._inProgress.push(id);
+    try {
+      let instance: T;
+      if (localEntry instanceof SyncDescriptor) {
+        // Eager construction with static args. Constructor-arg DI injection
+        // lands in a later phase.
+        instance = new localEntry.ctor(...localEntry.staticArguments) as T;
+      } else {
+        // Pre-built instance shorthand — accepted by `ServiceCollection`.
+        instance = localEntry as T;
+      }
+      this._instances.set(id, instance);
+      this._constructionOrder.push(id);
+      return instance;
+    } finally {
+      // Pop only our own entry (use lastIndexOf to be robust even if a nested
+      // recursion left something past us, though it shouldn't).
+      const popIdx = root._inProgress.lastIndexOf(id);
+      if (popIdx >= 0) {
+        root._inProgress.splice(popIdx, 1);
+      }
+    }
+  }
+
+  /** Walk up to the tree root. Used for the shared in-progress stack. */
+  private _root(): InstantiationService {
+    // eslint-disable-next-line @typescript-eslint/no-this-alias
+    let cur: InstantiationService = this;
+    while (cur._parent) {
+      cur = cur._parent;
+    }
+    return cur;
   }
 
   private _assertNotDisposed(): void {

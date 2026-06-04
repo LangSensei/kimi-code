@@ -27,3 +27,4 @@ export * from './message';
 export * from './rest/meta';
 export * from './rest/session';
 export * from './rest/message';
+export * from './rest/prompt';

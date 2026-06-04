@@ -12,22 +12,24 @@
  * array. Touch each service in CONSTRUCTION order (matches `start.ts`), then
  * call `ix.dispose()`. Assert the recorded array is REVERSE of construction.
  *
- * Construction order under W7.1 (Chain 3 inserts IMessageService after
- * ISessionService; W7.2 will insert IPromptService after IMessageService):
+ * Construction order under W7.2 (Chain 3 + 4):
  *   ILogger → IRestGateway → IConnectionRegistry → ISessionClientsService →
  *   IEventBus → IApprovalBroker → IQuestionBroker → IWSGateway →
- *   IHarnessBridge → ISessionService → IMessageService
+ *   IHarnessBridge → ISessionService → IMessageService → IPromptService
  *
  * Expected dispose order (reverse):
- *   IMessageService → ISessionService → IHarnessBridge → IWSGateway →
- *   IQuestionBroker → IApprovalBroker → IEventBus → ISessionClientsService →
- *   IConnectionRegistry → IRestGateway → ILogger
+ *   IPromptService → IMessageService → ISessionService → IHarnessBridge →
+ *   IWSGateway → IQuestionBroker → IApprovalBroker → IEventBus →
+ *   ISessionClientsService → IConnectionRegistry → IRestGateway → ILogger
  *
  * Focused invariants:
  *   - WSGateway disposes BEFORE brokers (W5.1)
  *   - SessionClients disposes AFTER EventBus (W5.2)
  *   - ISessionService disposes BEFORE IHarnessBridge (W6.2)
  *   - IMessageService disposes BEFORE IHarnessBridge (W7.1)
+ *   - IPromptService disposes BEFORE IHarnessBridge AND BEFORE IEventBus
+ *     (W7.2 — the service publishes synthetic events; the bus must still be
+ *     live during its dispose window if it ever needs to flush)
  */
 
 import { describe, expect, it } from 'vitest';
@@ -42,6 +44,7 @@ import {
   IEventBus,
   IHarnessBridge,
   IMessageService,
+  IPromptService,
   IQuestionBroker,
   ISessionService,
 } from '@moonshot-ai/services';
@@ -61,8 +64,8 @@ function makeRecorder<T>(name: string, sink: string[]): T & IDisposable {
   } as T & IDisposable;
 }
 
-describe('Dispose order is reverse-of-construction (W5.1 closes W4 gap; W6.2 added ISessionService; W7.1 adds IMessageService)', () => {
-  it('records 11 services in exact reverse order', () => {
+describe('Dispose order is reverse-of-construction (W5.1 closes W4 gap; W6.2 added ISessionService; W7 adds IMessageService + IPromptService)', () => {
+  it('records 12 services in exact reverse order', () => {
     const order: string[] = [];
 
     const services = new ServiceCollection(
@@ -77,6 +80,7 @@ describe('Dispose order is reverse-of-construction (W5.1 closes W4 gap; W6.2 add
       [IHarnessBridge, makeRecorder('IHarnessBridge', order)],
       [ISessionService, makeRecorder('ISessionService', order)],
       [IMessageService, makeRecorder('IMessageService', order)],
+      [IPromptService, makeRecorder('IPromptService', order)],
     );
     const ix = new InstantiationService(services);
 
@@ -93,11 +97,13 @@ describe('Dispose order is reverse-of-construction (W5.1 closes W4 gap; W6.2 add
       a.get(IHarnessBridge);
       a.get(ISessionService);
       a.get(IMessageService);
+      a.get(IPromptService);
     });
 
     ix.dispose();
 
     expect(order).toEqual([
+      'IPromptService',
       'IMessageService',
       'ISessionService',
       'IHarnessBridge',
@@ -196,5 +202,23 @@ describe('Dispose order is reverse-of-construction (W5.1 closes W4 gap; W6.2 add
     });
     ix.dispose();
     expect(order.indexOf('IMessageService')).toBeLessThan(order.indexOf('IHarnessBridge'));
+  });
+
+  it('IPromptService disposes BEFORE IEventBus AND IHarnessBridge (W7.2)', () => {
+    const order: string[] = [];
+    const services = new ServiceCollection(
+      [IEventBus, makeRecorder('IEventBus', order)],
+      [IHarnessBridge, makeRecorder('IHarnessBridge', order)],
+      [IPromptService, makeRecorder('IPromptService', order)],
+    );
+    const ix = new InstantiationService(services);
+    ix.invokeFunction((a) => {
+      a.get(IEventBus);
+      a.get(IHarnessBridge);
+      a.get(IPromptService);
+    });
+    ix.dispose();
+    expect(order.indexOf('IPromptService')).toBeLessThan(order.indexOf('IEventBus'));
+    expect(order.indexOf('IPromptService')).toBeLessThan(order.indexOf('IHarnessBridge'));
   });
 });

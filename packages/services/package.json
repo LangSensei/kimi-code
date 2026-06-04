@@ -35,6 +35,7 @@
   "dependencies": {
     "@moonshot-ai/agent-core": "workspace:^",
     "@moonshot-ai/kimi-code-sdk": "workspace:^",
-    "@moonshot-ai/protocol": "workspace:^"
+    "@moonshot-ai/protocol": "workspace:^",
+    "ulid": "^3.0.1"
   }
 }

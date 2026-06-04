@@ -473,6 +473,9 @@ importers:
       '@moonshot-ai/protocol':
         specifier: workspace:^
         version: link:../protocol
+      ulid:
+        specifier: ^3.0.1
+        version: 3.0.2
 
   packages/telemetry: {}
 

@@ -17,3 +17,13 @@ export { ISessionService, SessionNotFoundError } from './session-service';
 export type { SessionListQuery } from './session-service';
 export { IMessageService, MessageNotFoundError } from './message-service';
 export type { MessageListQuery } from './message-service';
+export {
+  IPromptService,
+  PromptAlreadyCompletedError,
+  PromptNotFoundError,
+  SessionBusyError,
+} from './prompt-service';
+export type {
+  IPromptLifecycleObserver,
+  PromptAbortResult,
+} from './prompt-service';

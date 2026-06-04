@@ -32,8 +32,10 @@ import {
 
 import { HarnessBridge, IHarnessBridge } from './bridge/harness-bridge';
 import { MessageServiceImpl } from './impls/message-service-impl';
+import { PromptServiceImpl } from './impls/prompt-service-impl';
 import { SessionServiceImpl } from './impls/session-service-impl';
 import { IMessageService } from './interfaces/message-service';
+import { IPromptService } from './interfaces/prompt-service';
 import { ISessionService } from './interfaces/session-service';
 
 export type ServiceModuleEntry = readonly [
@@ -60,5 +62,10 @@ export function defaultServicesModule(): ReadonlyArray<ServiceModuleEntry> {
     // and `services.set(IMessageService, instance)`. The descriptor entry is the
     // canonical declaration of the service set.
     [IMessageService, new SyncDescriptor(MessageServiceImpl), InstantiationType.Eager],
+    // W7.2 / Chain 4 — `IPromptService`. Ctor takes `IHarnessBridge` + `IEventBus`
+    // (it self-registers as a lifecycle observer on the bus so it can synthesize
+    // `prompt.completed` / `prompt.aborted` from `turn.ended`). Same descriptor
+    // shape as the others — daemon does manual wiring in start.ts.
+    [IPromptService, new SyncDescriptor(PromptServiceImpl), InstantiationType.Eager],
   ] as const;
 }

@@ -1,0 +1,165 @@
+/**
+ * `/v1/sessions/{sid}/prompts*` REST routes (Chain 4 / P1.4, W7.2;
+ * abort handler extended in Chain 4b / W7.3).
+ *
+ * 2 endpoints (REST.md §3.5):
+ *
+ *   POST   /v1/sessions/{sid}/prompts              body: PromptSubmission  data: PromptSubmitResult
+ *   POST   /v1/sessions/{sid}/prompts/{pid}:abort  body: empty             data: { aborted, at_seq? }
+ *
+ * **Error mapping**:
+ *   - `SessionNotFoundError`        → 40401
+ *   - `SessionBusyError`            → 40901 (with details.active_prompt_id)
+ *   - `PromptNotFoundError`         → 40402
+ *   - `PromptAlreadyCompletedError` → 40903 with data `{aborted: false}`
+ *     per REST.md §3.5 (idempotent — wire data, non-zero code)
+ *   - Other errors → 50001 via W4 `installErrorHandler`.
+ *
+ * **Shared abort handler** (W7.3): the actual abort logic lives in
+ * `IPromptService.abort` — both this REST route AND the WS abort control
+ * message dispatch through the same accessor call. The route is just a thin
+ * envelope layer.
+ *
+ * **Anti-corruption**: routes go through `accessor.get(IPromptService)`;
+ * no SDK package imports.
+ */
+
+import {
+  ErrorCode,
+  promptSubmissionSchema,
+  type PromptSubmission,
+} from '@moonshot-ai/protocol';
+import {
+  IPromptService,
+  PromptAlreadyCompletedError,
+  PromptNotFoundError,
+  SessionBusyError,
+  SessionNotFoundError,
+} from '@moonshot-ai/services';
+import { z } from 'zod';
+
+import type { IInstantiationService } from '@moonshot-ai/agent-core';
+
+import { errEnvelope, okEnvelope } from '../envelope.js';
+import { validateBody, validateParams } from '../middleware/validate.js';
+
+interface PromptRouteHost {
+  post(
+    path: string,
+    options: { preHandler: unknown[] },
+    handler: (
+      req: { id: string; body: unknown; params: unknown },
+      reply: { send(payload: unknown): unknown },
+    ) => Promise<void> | void,
+  ): unknown;
+}
+
+// --- Params -----------------------------------------------------------------
+
+const sessionIdParamSchema = z.object({
+  session_id: z.string().min(1),
+});
+
+const promptIdParamSchema = z.object({
+  session_id: z.string().min(1),
+  prompt_id: z.string().min(1),
+});
+
+// --- Registration -----------------------------------------------------------
+
+export function registerPromptsRoutes(
+  app: PromptRouteHost,
+  ix: IInstantiationService,
+): void {
+  // POST /v1/sessions/{session_id}/prompts ---------------------------------
+  app.post(
+    '/v1/sessions/:session_id/prompts',
+    {
+      preHandler: [
+        validateParams(sessionIdParamSchema),
+        validateBody(promptSubmissionSchema),
+      ],
+    },
+    async (req, reply) => {
+      try {
+        const { session_id } = req.params as { session_id: string };
+        const body = req.body as PromptSubmission;
+        const result = await ix.invokeFunction((a) =>
+          a.get(IPromptService).submit(session_id, body),
+        );
+        reply.send(okEnvelope(result, req.id));
+      } catch (err) {
+        sendMappedError(reply, req.id, err);
+      }
+    },
+  );
+
+  // POST /v1/sessions/{session_id}/prompts/{prompt_id}:abort ---------------
+  // Fastify's path syntax doesn't recognize `:abort` as a literal action
+  // suffix; we register the raw URL pattern. The `:` is allowed in path
+  // segments. Express-style param markers (`:session_id`) and the literal
+  // tail (`:abort`) coexist when the `:` in the suffix is NOT followed by
+  // a path-segment character — but Fastify is stricter, so we use a regex-
+  // like pattern.
+  app.post(
+    '/v1/sessions/:session_id/prompts/:prompt_id::abort',
+    { preHandler: [validateParams(promptIdParamSchema)] },
+    async (req, reply) => {
+      try {
+        const { session_id, prompt_id } = req.params as {
+          session_id: string;
+          prompt_id: string;
+        };
+        const result = await ix.invokeFunction((a) =>
+          a.get(IPromptService).abort(session_id, prompt_id),
+        );
+        reply.send(okEnvelope(result, req.id));
+      } catch (err) {
+        sendMappedError(reply, req.id, err);
+      }
+    },
+  );
+}
+
+/**
+ * Map a thrown error to the right envelope. See module header for the table.
+ *
+ * NOTE: `PromptAlreadyCompletedError` is a SPECIAL case — REST.md §3.5
+ * mandates `envelope.code = 40903 + envelope.data = {aborted: false}`. We
+ * compose that here rather than using `errEnvelope` (which would set
+ * `data: null`).
+ */
+function sendMappedError(
+  reply: { send(payload: unknown): unknown },
+  requestId: string,
+  err: unknown,
+): void {
+  if (err instanceof PromptAlreadyCompletedError) {
+    reply.send({
+      code: ErrorCode.PROMPT_ALREADY_COMPLETED,
+      msg: err.message,
+      data: { aborted: false },
+      request_id: requestId,
+    });
+    return;
+  }
+  if (err instanceof SessionBusyError) {
+    reply.send({
+      code: ErrorCode.SESSION_BUSY,
+      msg: err.message,
+      data: null,
+      request_id: requestId,
+      details: { active_prompt_id: err.activePromptId },
+    });
+    return;
+  }
+  if (err instanceof PromptNotFoundError) {
+    reply.send(errEnvelope(ErrorCode.PROMPT_NOT_FOUND, err.message, requestId));
+    return;
+  }
+  if (err instanceof SessionNotFoundError) {
+    reply.send(errEnvelope(ErrorCode.SESSION_NOT_FOUND, err.message, requestId));
+    return;
+  }
+  throw err;
+}

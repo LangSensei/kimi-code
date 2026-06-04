@@ -8,9 +8,11 @@ import {
   IEventBus,
   IHarnessBridge,
   IMessageService,
+  IPromptService,
   IQuestionBroker,
   ISessionService,
   MessageServiceImpl,
+  PromptServiceImpl,
   SessionServiceImpl,
   type HarnessBridgeOptions,
 } from '@moonshot-ai/services';
@@ -24,6 +26,7 @@ import { createDaemonLogger, type DaemonLogLevel, type DaemonLogger } from './lo
 import { resolveRequestId } from './request-id.js';
 import { registerMessagesRoutes } from './routes/messages.js';
 import { registerMetaRoute } from './routes/meta.js';
+import { registerPromptsRoutes } from './routes/prompts.js';
 import { registerSessionsRoutes } from './routes/sessions.js';
 import { DaemonApprovalBroker } from './services/approval-broker.js';
 import { ConnectionRegistry, IConnectionRegistry } from './services/connection-registry.js';
@@ -166,6 +169,11 @@ export async function startDaemon(opts: DaemonStartOptions): Promise<RunningDaem
   // W7.1 / Chain 3 — register `/v1/sessions/{sid}/messages*` routes. Same
   // wiring story: handlers resolve `IMessageService` per-request through ix.
   registerMessagesRoutes(app as unknown as Parameters<typeof registerMessagesRoutes>[0], ix);
+  // W7.2 / Chain 4 — register `/v1/sessions/{sid}/prompts*` routes (submit +
+  // abort). Submit triggers `bridge.rpc.prompt(...)` whose synchronous event
+  // stream lands on `IEventBus → WS broadcast`. Abort is the REST fallback
+  // for the WS abort message handled at `ws/connection.ts` (Chain 4b / W7.3).
+  registerPromptsRoutes(app as unknown as Parameters<typeof registerPromptsRoutes>[0], ix);
 
   // Fastify lazily creates the raw `http.Server`. `WSGateway` (W5.1) needs
   // `app.server` to attach an `'upgrade'` listener — `app.ready()` populates
@@ -269,6 +277,27 @@ export async function startDaemon(opts: DaemonStartOptions): Promise<RunningDaem
       const messageService = ix.createInstance(MessageServiceImpl, a.get(IHarnessBridge));
       services.set(IMessageService, messageService);
       a.get(IMessageService);
+
+      // W7.2 / Chain 4 — IPromptService. Ctor takes IHarnessBridge + IEventBus
+      // (the impl uses the bus both to publish synthetic prompt.completed /
+      // prompt.aborted events AND to register itself as a lifecycle observer
+      // so it sees turn.started/turn.ended). Construction order:
+      // [..., IMessageService, IPromptService] — reverse dispose runs
+      // IPromptService FIRST among the daemon-services, then IMessageService,
+      // then ISessionService, then IHarnessBridge.
+      const promptService = ix.createInstance(
+        PromptServiceImpl,
+        a.get(IHarnessBridge),
+        a.get(IEventBus),
+      );
+      services.set(IPromptService, promptService);
+      a.get(IPromptService);
+      // Register the service as a lifecycle observer on the bus. The detach
+      // function is intentionally not stored — the observer is unregistered
+      // when the bus itself disposes (which happens LATER in the dispose
+      // chain than IPromptService, so observers automatically stop being
+      // invoked once the bus tears down).
+      (eventBus as DaemonEventBus).addObserver(promptService);
 
       return built;
     });

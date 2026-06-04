@@ -39,6 +39,7 @@
 
 import {
   ErrorCode,
+  fsGitStatusRequestSchema,
   fsGrepRequestSchema,
   fsListManyRequestSchema,
   fsListRequestSchema,
@@ -46,6 +47,7 @@ import {
   fsSearchRequestSchema,
   fsStatManyRequestSchema,
   fsStatRequestSchema,
+  type FsGitStatusRequest,
   type FsGrepRequest,
   type FsListManyRequest,
   type FsListRequest,
@@ -73,6 +75,10 @@ import {
   FsGrepTimeoutError,
   IFsSearchService,
 } from '../services/fs-search.js';
+import {
+  FsGitUnavailableError,
+  IFsGitService,
+} from '../services/fs-git.js';
 import { FsPathEscapesError } from '../services/fs-path-safety.js';
 
 interface FsRouteHost {
@@ -101,6 +107,7 @@ const FS_ACTIONS = [
   'stat_many',
   'search',
   'grep',
+  'git_status',
 ] as const;
 type FsAction = (typeof FS_ACTIONS)[number];
 const FS_TAIL_PREFIX = 'fs:';
@@ -183,6 +190,9 @@ export function registerFsRoutes(
             return;
           case 'grep':
             await handleGrep(ix, session_id, req, reply);
+            return;
+          case 'git_status':
+            await handleGitStatus(ix, session_id, req, reply);
             return;
         }
       } catch (err) {
@@ -317,6 +327,24 @@ async function handleGrep(
   reply.send(okEnvelope(data, req.id));
 }
 
+async function handleGitStatus(
+  ix: IInstantiationService,
+  sessionId: string,
+  req: { id: string; body: unknown },
+  reply: { send(payload: unknown): unknown },
+): Promise<void> {
+  const parsed = fsGitStatusRequestSchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    reply.send(buildValidationEnvelope(parsed.error.issues, req.id));
+    return;
+  }
+  const body: FsGitStatusRequest = parsed.data;
+  const data = await ix.invokeFunction((a) =>
+    a.get(IFsGitService).status(sessionId, body),
+  );
+  reply.send(okEnvelope(data, req.id));
+}
+
 // ---------------------------------------------------------------------------
 // Error mapping
 // ---------------------------------------------------------------------------
@@ -352,6 +380,10 @@ function sendMappedError(
   }
   if (err instanceof FsGrepTimeoutError) {
     reply.send(errEnvelope(ErrorCode.FS_GREP_TIMEOUT, err.message, requestId));
+    return;
+  }
+  if (err instanceof FsGitUnavailableError) {
+    reply.send(errEnvelope(ErrorCode.FS_GIT_UNAVAILABLE, err.message, requestId));
     return;
   }
   if (err instanceof SessionNotFoundError) {

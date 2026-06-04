@@ -44,6 +44,10 @@ import { ConnectionRegistry, IConnectionRegistry } from './services/connection-r
 import { DaemonEventBus } from './services/event-bus.js';
 import { FsServiceImpl, IFsService } from './services/fs-service.js';
 import {
+  FsGitServiceImpl,
+  IFsGitService,
+} from './services/fs-git.js';
+import {
   FsSearchServiceImpl,
   IFsSearchService,
 } from './services/fs-search.js';
@@ -406,6 +410,17 @@ export async function startDaemon(opts: DaemonStartOptions): Promise<RunningDaem
       );
       services.set(IFsSearchService, fsSearchService);
       a.get(IFsSearchService);
+
+      // W11 / Chain 12 — IFsGitService. DAEMON-OWN like IFsService.
+      // Depends only on ISessionService (for cwd). Inserted AFTER
+      // IFsSearchService so reverse-dispose runs IFsGitService FIRST
+      // among the W11 additions.
+      const fsGitService = ix.createInstance(
+        FsGitServiceImpl,
+        a.get(ISessionService),
+      );
+      services.set(IFsGitService, fsGitService);
+      a.get(IFsGitService);
 
       return built;
     });

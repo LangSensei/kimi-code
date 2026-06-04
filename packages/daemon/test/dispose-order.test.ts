@@ -66,6 +66,7 @@ import {
 } from '@moonshot-ai/services';
 
 import { IConnectionRegistry } from '../src/services/connection-registry';
+import { IFsGitService } from '../src/services/fs-git';
 import { IFsSearchService } from '../src/services/fs-search';
 import { IFsService } from '../src/services/fs-service';
 import { ILogger } from '../src/services/logger';
@@ -82,8 +83,8 @@ function makeRecorder<T>(name: string, sink: string[]): T & IDisposable {
   } as T & IDisposable;
 }
 
-describe('Dispose order is reverse-of-construction (W5.1 closes W4 gap; W6.2 added ISessionService; W7 adds IMessageService + IPromptService; W9.1 adds IToolService + IMcpService; W9.2 adds ITaskService; W10 adds IFsService; W11 Chain 11 adds IFsSearchService)', () => {
-  it('records 17 services in exact reverse order', () => {
+describe('Dispose order is reverse-of-construction (W5.1 closes W4 gap; W6.2 added ISessionService; W7 adds IMessageService + IPromptService; W9.1 adds IToolService + IMcpService; W9.2 adds ITaskService; W10 adds IFsService; W11 Chain 11 adds IFsSearchService; W11 Chain 12 adds IFsGitService)', () => {
+  it('records 18 services in exact reverse order', () => {
     const order: string[] = [];
 
     const services = new ServiceCollection(
@@ -104,6 +105,7 @@ describe('Dispose order is reverse-of-construction (W5.1 closes W4 gap; W6.2 add
       [ITaskService, makeRecorder('ITaskService', order)],
       [IFsService, makeRecorder('IFsService', order)],
       [IFsSearchService, makeRecorder('IFsSearchService', order)],
+      [IFsGitService, makeRecorder('IFsGitService', order)],
     );
     const ix = new InstantiationService(services);
 
@@ -126,11 +128,13 @@ describe('Dispose order is reverse-of-construction (W5.1 closes W4 gap; W6.2 add
       a.get(ITaskService);
       a.get(IFsService);
       a.get(IFsSearchService);
+      a.get(IFsGitService);
     });
 
     ix.dispose();
 
     expect(order).toEqual([
+      'IFsGitService',
       'IFsSearchService',
       'IFsService',
       'ITaskService',
@@ -326,6 +330,30 @@ describe('Dispose order is reverse-of-construction (W5.1 closes W4 gap; W6.2 add
     );
     expect(order.indexOf('IFsSearchService')).toBeLessThan(
       order.indexOf('IFsService'),
+    );
+  });
+
+  it('IFsGitService disposes BEFORE ISessionService AND BEFORE IFsSearchService (W11 / Chain 12)', () => {
+    const order: string[] = [];
+    const services = new ServiceCollection(
+      [ISessionService, makeRecorder('ISessionService', order)],
+      [IFsService, makeRecorder('IFsService', order)],
+      [IFsSearchService, makeRecorder('IFsSearchService', order)],
+      [IFsGitService, makeRecorder('IFsGitService', order)],
+    );
+    const ix = new InstantiationService(services);
+    ix.invokeFunction((a) => {
+      a.get(ISessionService);
+      a.get(IFsService);
+      a.get(IFsSearchService);
+      a.get(IFsGitService);
+    });
+    ix.dispose();
+    expect(order.indexOf('IFsGitService')).toBeLessThan(
+      order.indexOf('ISessionService'),
+    );
+    expect(order.indexOf('IFsGitService')).toBeLessThan(
+      order.indexOf('IFsSearchService'),
     );
   });
 });

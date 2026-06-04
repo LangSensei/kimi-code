@@ -1,14 +1,19 @@
 /**
- * Filesystem REST endpoint schemas (REST.md §3.9, Chain 9 / W10.1).
+ * Filesystem REST endpoint schemas (REST.md §3.9, Chains 9 + 10 / W10).
  */
 
 import { describe, expect, it } from 'vitest';
 
 import {
+  fsListManyRequestSchema,
+  fsListManyResponseSchema,
   fsListRequestSchema,
   fsListResponseSchema,
   fsReadRequestSchema,
   fsReadResponseSchema,
+  fsStatManyRequestSchema,
+  fsStatManyResponseSchema,
+  fsStatRequestSchema,
 } from '../rest/fs';
 
 describe('fsListRequestSchema', () => {
@@ -140,5 +145,84 @@ describe('fsReadResponseSchema', () => {
       is_binary: true,
     };
     expect(fsReadResponseSchema.parse(r)).toEqual(r);
+  });
+});
+
+describe('fsListManyRequestSchema', () => {
+  it('requires at least one path', () => {
+    expect(fsListManyRequestSchema.safeParse({ paths: [] }).success).toBe(false);
+  });
+
+  it('caps paths at 100', () => {
+    const paths = Array.from({ length: 101 }, (_, i) => `p${i}`);
+    expect(fsListManyRequestSchema.safeParse({ paths }).success).toBe(false);
+  });
+
+  it('applies depth/limit defaults', () => {
+    const parsed = fsListManyRequestSchema.parse({ paths: ['a', 'b'] });
+    expect(parsed.depth).toBe(1);
+    expect(parsed.limit).toBe(200);
+  });
+});
+
+describe('fsListManyResponseSchema', () => {
+  it('round-trips a per-path results map with partial_errors', () => {
+    const r = {
+      results: {
+        src: [
+          {
+            path: 'src/index.ts',
+            name: 'index.ts',
+            kind: 'file' as const,
+            size: 100,
+            modified_at: '2026-06-04T10:00:00.000Z',
+          },
+        ],
+      },
+      partial_errors: {
+        'does/not/exist': { code: 40409, msg: 'fs.path_not_found' },
+      },
+    };
+    expect(fsListManyResponseSchema.parse(r)).toEqual(r);
+  });
+});
+
+describe('fsStatRequestSchema', () => {
+  it('requires non-empty path', () => {
+    expect(fsStatRequestSchema.safeParse({ path: '' }).success).toBe(false);
+    expect(fsStatRequestSchema.parse({ path: 'a' })).toEqual({ path: 'a' });
+  });
+});
+
+describe('fsStatManyRequestSchema', () => {
+  it('caps paths at 1000', () => {
+    const paths = Array.from({ length: 1001 }, (_, i) => `p${i}`);
+    expect(fsStatManyRequestSchema.safeParse({ paths }).success).toBe(false);
+  });
+
+  it('accepts exactly 1000 paths', () => {
+    const paths = Array.from({ length: 1000 }, (_, i) => `p${i}`);
+    expect(fsStatManyRequestSchema.safeParse({ paths }).success).toBe(true);
+  });
+
+  it('rejects empty paths array', () => {
+    expect(fsStatManyRequestSchema.safeParse({ paths: [] }).success).toBe(false);
+  });
+});
+
+describe('fsStatManyResponseSchema', () => {
+  it('accepts null per-path entries (miss marker)', () => {
+    const r = {
+      entries: {
+        present: {
+          path: 'present',
+          name: 'present',
+          kind: 'file' as const,
+          modified_at: '2026-06-04T10:00:00.000Z',
+        },
+        missing: null,
+      },
+    };
+    expect(fsStatManyResponseSchema.parse(r)).toEqual(r);
   });
 });

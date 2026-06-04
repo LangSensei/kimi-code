@@ -39,10 +39,16 @@
 
 import {
   ErrorCode,
+  fsListManyRequestSchema,
   fsListRequestSchema,
   fsReadRequestSchema,
+  fsStatManyRequestSchema,
+  fsStatRequestSchema,
+  type FsListManyRequest,
   type FsListRequest,
   type FsReadRequest,
+  type FsStatManyRequest,
+  type FsStatRequest,
 } from '@moonshot-ai/protocol';
 import { SessionNotFoundError } from '@moonshot-ai/services';
 import { z } from 'zod';
@@ -79,7 +85,7 @@ const sessionIdAndTailParamSchema = z.object({
   tail: z.string().min(1),
 });
 
-const FS_ACTIONS = ['list', 'read'] as const;
+const FS_ACTIONS = ['list', 'read', 'list_many', 'stat', 'stat_many'] as const;
 type FsAction = (typeof FS_ACTIONS)[number];
 const FS_TAIL_PREFIX = 'fs:';
 
@@ -147,6 +153,15 @@ export function registerFsRoutes(
           case 'read':
             await handleRead(ix, session_id, req, reply);
             return;
+          case 'list_many':
+            await handleListMany(ix, session_id, req, reply);
+            return;
+          case 'stat':
+            await handleStat(ix, session_id, req, reply);
+            return;
+          case 'stat_many':
+            await handleStatMany(ix, session_id, req, reply);
+            return;
         }
       } catch (err) {
         sendMappedError(reply, req.id, err);
@@ -189,6 +204,58 @@ async function handleRead(
   }
   const body: FsReadRequest = parsed.data;
   const data = await ix.invokeFunction((a) => a.get(IFsService).read(sessionId, body));
+  reply.send(okEnvelope(data, req.id));
+}
+
+async function handleListMany(
+  ix: IInstantiationService,
+  sessionId: string,
+  req: { id: string; body: unknown },
+  reply: { send(payload: unknown): unknown },
+): Promise<void> {
+  const parsed = fsListManyRequestSchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    reply.send(buildValidationEnvelope(parsed.error.issues, req.id));
+    return;
+  }
+  const body: FsListManyRequest = parsed.data;
+  const data = await ix.invokeFunction((a) =>
+    a.get(IFsService).listMany(sessionId, body),
+  );
+  reply.send(okEnvelope(data, req.id));
+}
+
+async function handleStat(
+  ix: IInstantiationService,
+  sessionId: string,
+  req: { id: string; body: unknown },
+  reply: { send(payload: unknown): unknown },
+): Promise<void> {
+  const parsed = fsStatRequestSchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    reply.send(buildValidationEnvelope(parsed.error.issues, req.id));
+    return;
+  }
+  const body: FsStatRequest = parsed.data;
+  const data = await ix.invokeFunction((a) => a.get(IFsService).stat(sessionId, body));
+  reply.send(okEnvelope(data, req.id));
+}
+
+async function handleStatMany(
+  ix: IInstantiationService,
+  sessionId: string,
+  req: { id: string; body: unknown },
+  reply: { send(payload: unknown): unknown },
+): Promise<void> {
+  const parsed = fsStatManyRequestSchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    reply.send(buildValidationEnvelope(parsed.error.issues, req.id));
+    return;
+  }
+  const body: FsStatManyRequest = parsed.data;
+  const data = await ix.invokeFunction((a) =>
+    a.get(IFsService).statMany(sessionId, body),
+  );
   reply.send(okEnvelope(data, req.id));
 }
 

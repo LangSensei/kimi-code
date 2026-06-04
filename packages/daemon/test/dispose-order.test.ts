@@ -12,17 +12,19 @@
  * array. Touch each service in CONSTRUCTION order (matches `start.ts`), then
  * call `ix.dispose()`. Assert the recorded array is REVERSE of construction.
  *
- * Construction order under W5.1:
- *   ILogger → IRestGateway → IConnectionRegistry → IEventBus →
- *   IApprovalBroker → IQuestionBroker → IWSGateway → IHarnessBridge
+ * Construction order under W5.2:
+ *   ILogger → IRestGateway → IConnectionRegistry → ISessionClientsService →
+ *   IEventBus → IApprovalBroker → IQuestionBroker → IWSGateway →
+ *   IHarnessBridge
  *
  * Expected dispose order (reverse):
  *   IHarnessBridge → IWSGateway → IQuestionBroker → IApprovalBroker →
- *   IEventBus → IConnectionRegistry → IRestGateway → ILogger
+ *   IEventBus → ISessionClientsService → IConnectionRegistry → IRestGateway
+ *   → ILogger
  *
- * (W5.2 will insert ISessionClientsService between IConnectionRegistry and
- * IEventBus; the test is parameterized over `expectedConstructionOrder` so
- * extending it requires only one line.)
+ * The third (focused) test verifies SessionClients drops AFTER EventBus so
+ * the bus has stopped publishing before its subscriber index goes away —
+ * the same logic that protects WSGateway-before-brokers.
  */
 
 import { describe, expect, it } from 'vitest';
@@ -37,6 +39,7 @@ import { IApprovalBroker, IEventBus, IHarnessBridge, IQuestionBroker } from '@mo
 import { IConnectionRegistry } from '../src/services/connection-registry';
 import { ILogger } from '../src/services/logger';
 import { IRestGateway } from '../src/services/rest-gateway';
+import { ISessionClientsService } from '../src/services/session-clients';
 import { IWSGateway } from '../src/services/ws-gateway';
 
 /** Stub implementation whose `dispose()` records ordering. */
@@ -49,13 +52,14 @@ function makeRecorder<T>(name: string, sink: string[]): T & IDisposable {
 }
 
 describe('Dispose order is reverse-of-construction (W5.1 closes W4 gap)', () => {
-  it('records 8 services in exact reverse order', () => {
+  it('records 9 services in exact reverse order', () => {
     const order: string[] = [];
 
     const services = new ServiceCollection(
       [ILogger, makeRecorder('ILogger', order)],
       [IRestGateway, makeRecorder('IRestGateway', order)],
       [IConnectionRegistry, makeRecorder('IConnectionRegistry', order)],
+      [ISessionClientsService, makeRecorder('ISessionClientsService', order)],
       [IEventBus, makeRecorder('IEventBus', order)],
       [IApprovalBroker, makeRecorder('IApprovalBroker', order)],
       [IQuestionBroker, makeRecorder('IQuestionBroker', order)],
@@ -69,6 +73,7 @@ describe('Dispose order is reverse-of-construction (W5.1 closes W4 gap)', () => 
       a.get(ILogger);
       a.get(IRestGateway);
       a.get(IConnectionRegistry);
+      a.get(ISessionClientsService);
       a.get(IEventBus);
       a.get(IApprovalBroker);
       a.get(IQuestionBroker);
@@ -84,6 +89,7 @@ describe('Dispose order is reverse-of-construction (W5.1 closes W4 gap)', () => 
       'IQuestionBroker',
       'IApprovalBroker',
       'IEventBus',
+      'ISessionClientsService',
       'IConnectionRegistry',
       'IRestGateway',
       'ILogger',
@@ -127,5 +133,21 @@ describe('Dispose order is reverse-of-construction (W5.1 closes W4 gap)', () => 
     expect(order.indexOf('IWSGateway')).toBeLessThan(order.indexOf('IEventBus'));
     expect(order.indexOf('IWSGateway')).toBeLessThan(order.indexOf('IApprovalBroker'));
     expect(order.indexOf('IWSGateway')).toBeLessThan(order.indexOf('IQuestionBroker'));
+  });
+
+  it('SessionClients disposes AFTER EventBus so the bus stops publishing before subscriber index drops', () => {
+    const order: string[] = [];
+    const services = new ServiceCollection(
+      [ISessionClientsService, makeRecorder('ISessionClientsService', order)],
+      [IEventBus, makeRecorder('IEventBus', order)],
+    );
+    const ix = new InstantiationService(services);
+    ix.invokeFunction((a) => {
+      a.get(ISessionClientsService);
+      a.get(IEventBus);
+    });
+    ix.dispose();
+    // EventBus disposes BEFORE SessionClients (reverse-of-construction):
+    expect(order.indexOf('IEventBus')).toBeLessThan(order.indexOf('ISessionClientsService'));
   });
 });

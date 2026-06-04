@@ -23,6 +23,7 @@ import { DaemonEventBus } from './services/event-bus.js';
 import { ILogger, PinoLogger } from './services/logger.js';
 import { DaemonQuestionBroker } from './services/question-broker.js';
 import { FastifyRestGateway, IRestGateway } from './services/rest-gateway.js';
+import { ISessionClientsService, SessionClientsService } from './services/session-clients.js';
 import { IWSGateway, WSGateway, type WSGatewayOptions } from './services/ws-gateway.js';
 
 export interface DaemonStartOptions {
@@ -67,22 +68,24 @@ export interface RunningDaemon {
 export { DaemonLockedError };
 
 /**
- * Boot the daemon (W4.4 / P0.14, extended in W5.1 / P0.15): lock → Fastify →
- * `app.ready()` → DI container → services → bridge.ready → listen.
+ * Boot the daemon (W4.4 / P0.14, extended in W5.1+W5.2 / P0.15+P0.16): lock
+ * → Fastify → `app.ready()` → DI container → services → bridge.ready → listen.
  *
  * **Wiring order matters for teardown** (W3 handoff §Gotchas):
  *   construction order = [ILogger, IRestGateway, IConnectionRegistry,
- *                          IEventBus, IApprovalBroker, IQuestionBroker,
- *                          IWSGateway, IHarnessBridge]
+ *                          ISessionClientsService, IEventBus, IApprovalBroker,
+ *                          IQuestionBroker, IWSGateway, IHarnessBridge]
  *   dispose order      = REVERSE of the above (per InstantiationService
  *                        `_constructionOrder` semantics).
  *
  * So at shutdown: HarnessBridge → WSGateway (closes WS conns via the
- * registry) → brokers (Question, Approval, EventBus) → ConnectionRegistry
- * (no-op — gateway already drained it) → RestGateway → Logger. The logger
- * disposing last is critical — every other service's `dispose()` may emit a
- * log line, and tearing down pino first would NPE those. WSGateway disposing
- * EARLY means brokers never emit into closed sockets.
+ * registry) → brokers (Question, Approval, EventBus) → SessionClients →
+ * ConnectionRegistry (no-op — gateway already drained it) → RestGateway →
+ * Logger. The logger disposing last is critical — every other service's
+ * `dispose()` may emit a log line. WSGateway disposing EARLY means brokers
+ * never emit into closed sockets; SessionClients dropping AFTER EventBus
+ * means the bus has stopped publishing before its subscriber index goes
+ * away.
  *
  * **HarnessBridge construction** mirrors `packages/services/test/bridge.test.ts:236-244`:
  * we don't rely on a SyncDescriptor with static args (`defaultServicesModule()`
@@ -154,25 +157,37 @@ export async function startDaemon(opts: DaemonStartOptions): Promise<RunningDaem
       // reverse-dispose chain tears down WS connections (via IWSGateway, which
       // is constructed LATE → disposes EARLY) before brokers can emit on them.
       services.set(IConnectionRegistry, new ConnectionRegistry());
+      // Touch BEFORE SessionClients to lock construction order:
+      // [..., IConnectionRegistry, ISessionClientsService, IEventBus, ...]
+      a.get(IConnectionRegistry);
 
-      services.set(IEventBus, new DaemonEventBus(log));
+      // W5.2: register ISessionClientsService BEFORE IEventBus so the bus
+      // can hold a reference to it for broadcast fan-out. SessionClients
+      // disposes AFTER IEventBus (reverse-order) — by then the bus has
+      // already stopped publishing, so dropping the subscriber index is safe.
+      services.set(ISessionClientsService, new SessionClientsService());
+      a.get(ISessionClientsService);
+
+      services.set(IEventBus, new DaemonEventBus(log, a.get(ISessionClientsService)));
       services.set(IApprovalBroker, new DaemonApprovalBroker(log));
       services.set(IQuestionBroker, new DaemonQuestionBroker(log));
 
-      // Touch in order so they're recorded for reverse teardown.
-      a.get(IConnectionRegistry);
+      // Touch the brokers in order so they're recorded for reverse teardown
+      // (Question → Approval → EventBus dispose direction).
       a.get(IEventBus);
       a.get(IApprovalBroker);
       a.get(IQuestionBroker);
 
       // W5.1: WSGateway constructed AFTER brokers but BEFORE HarnessBridge.
       // Reverse-dispose order then runs: Bridge → WSGateway (closes WS conns
-      // via registry) → brokers → registry → RestGateway → Logger. That's
-      // safe because brokers no longer have active sockets to emit to.
+      // via registry) → brokers → SessionClients → registry → RestGateway →
+      // Logger. That's safe because brokers no longer have active sockets
+      // to emit to.
       const wsGateway = ix.createInstance(
         WSGateway,
         a.get(IRestGateway),
         a.get(IConnectionRegistry),
+        a.get(ISessionClientsService),
         a.get(ILogger),
         opts.wsGatewayOptions ?? {},
       );

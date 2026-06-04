@@ -42,6 +42,7 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import type { IConnectionRegistry } from './connection-registry.js';
 import type { ILogger } from './logger.js';
 import type { IRestGateway } from './rest-gateway.js';
+import type { ISessionClientsService } from './session-clients.js';
 import { WsConnection } from '../ws/connection.js';
 
 /** WS endpoint path. WS.md §1.1. */
@@ -76,6 +77,7 @@ export class WSGateway extends Disposable implements IWSGateway {
   constructor(
     private readonly restGateway: IRestGateway,
     private readonly registry: IConnectionRegistry,
+    private readonly sessionClients: ISessionClientsService,
     private readonly logger: ILogger,
     private readonly options: WSGatewayOptions = {},
   ) {
@@ -103,6 +105,7 @@ export class WSGateway extends Disposable implements IWSGateway {
     const conn = new WsConnection({
       socket,
       logger: this.logger,
+      sessionClients: this.sessionClients,
       pingIntervalMs: this.options.pingIntervalMs,
       pongTimeoutMs: this.options.pongTimeoutMs,
       serverId: this.options.serverId,

@@ -31,15 +31,20 @@ import { ulid } from 'ulid';
 import {
   clientControlMessageSchema,
   type ClientHelloMessage,
+  type SubscribeMessage,
+  type UnsubscribeMessage,
 } from '@moonshot-ai/protocol';
 
 import type { ILogger } from '../services/logger.js';
+import type { ISessionClientsService } from '../services/session-clients.js';
 
 import { buildAck, buildPing, buildServerHello } from './protocol.js';
 
 export interface WsConnectionOptions {
   socket: WebSocket;
   logger: ILogger;
+  /** Per-session subscriber index — populated by `subscribe` / `unsubscribe` (W5.2). */
+  sessionClients: ISessionClientsService;
   /** Server ID echoed in `server_hello.payload.server_id` (defaults to a fresh ULID). */
   serverId?: string;
   /** ms between server pings. Default 30_000 (WS.md §1.3). */
@@ -69,6 +74,7 @@ export class WsConnection {
 
   private readonly socket: WebSocket;
   private readonly logger: ILogger;
+  private readonly sessionClients: ISessionClientsService;
   private readonly pingIntervalMs: number;
   private readonly pongTimeoutMs: number;
   private readonly maxEventBufferSize: number;
@@ -82,6 +88,7 @@ export class WsConnection {
     this.id = `conn_${ulid()}`;
     this.socket = opts.socket;
     this.logger = opts.logger.child({ connId: this.id });
+    this.sessionClients = opts.sessionClients;
     this.pingIntervalMs = opts.pingIntervalMs ?? DEFAULT_PING_INTERVAL_MS;
     this.pongTimeoutMs = opts.pongTimeoutMs ?? DEFAULT_PONG_TIMEOUT_MS;
     this.maxEventBufferSize = opts.maxEventBufferSize ?? DEFAULT_MAX_EVENT_BUFFER;
@@ -126,9 +133,10 @@ export class WsConnection {
         this.onPong();
         break;
       case 'subscribe':
+        this.onSubscribe(msg);
+        break;
       case 'unsubscribe':
-        // W5.2 wires these to ISessionClientsService.
-        this.logger.debug({ type: msg.type }, 'control type stubbed (W5.2 will handle)');
+        this.onUnsubscribe(msg);
         break;
       case 'abort':
       case 'watch_fs_add':
@@ -146,18 +154,67 @@ export class WsConnection {
 
   private onClientHello(msg: ClientHelloMessage): void {
     this.gotClientHello = true;
+    const { subscriptions } = msg.payload;
+    const accepted: string[] = [];
+    for (const sid of subscriptions) {
+      this.subscribe(sid);
+      accepted.push(sid);
+    }
     this.logger.info(
-      { subscriptionsRequested: msg.payload.subscriptions.length },
+      { acceptedCount: accepted.length },
       'client hello',
     );
-    // W5.1 acks with empty payload; W5.2 fills in `accepted_subscriptions`;
-    // W5.3 fills in `resync_required`.
+    // W5.3 will fill in `resync_required` based on `last_seq_by_session`.
     this.send(
       buildAck(msg.id, 0, 'success', {
-        accepted_subscriptions: [],
+        accepted_subscriptions: accepted,
         resync_required: [],
       }),
     );
+  }
+
+  private onSubscribe(msg: SubscribeMessage): void {
+    const { session_ids } = msg.payload;
+    const accepted: string[] = [];
+    for (const sid of session_ids) {
+      this.subscribe(sid);
+      accepted.push(sid);
+    }
+    this.send(
+      buildAck(msg.id, 0, 'success', {
+        accepted,
+        not_found: [],
+        resync_required: [],
+      }),
+    );
+  }
+
+  private onUnsubscribe(msg: UnsubscribeMessage): void {
+    const { session_ids } = msg.payload;
+    for (const sid of session_ids) {
+      this.unsubscribe(sid);
+    }
+    this.send(
+      buildAck(msg.id, 0, 'success', {
+        accepted: session_ids,
+        not_found: [],
+        resync_required: [],
+      }),
+    );
+  }
+
+  /** Idempotent subscribe — registers both locally and in `ISessionClientsService`. */
+  private subscribe(sid: string): void {
+    if (this.subscriptions.has(sid)) return;
+    this.subscriptions.add(sid);
+    this.sessionClients.subscribe(this, sid);
+  }
+
+  /** Idempotent unsubscribe. */
+  private unsubscribe(sid: string): void {
+    if (!this.subscriptions.has(sid)) return;
+    this.subscriptions.delete(sid);
+    this.sessionClients.unsubscribe(this, sid);
   }
 
   private startPingTimer(): void {
@@ -193,6 +250,9 @@ export class WsConnection {
     this.closed = true;
     if (this.pingTimer) clearInterval(this.pingTimer);
     if (this.pongTimer) clearTimeout(this.pongTimer);
+    // Drop all subscriptions in one shot so EventBus.publish() doesn't try to
+    // send into a closed socket on the next event.
+    this.sessionClients.forgetConnection(this);
     this.subscriptions.clear();
     this.logger.info({ code, reason, gotClientHello: this.gotClientHello }, 'connection closed');
   }

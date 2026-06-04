@@ -12,19 +12,22 @@
  * array. Touch each service in CONSTRUCTION order (matches `start.ts`), then
  * call `ix.dispose()`. Assert the recorded array is REVERSE of construction.
  *
- * Construction order under W6.2:
+ * Construction order under W7.1 (Chain 3 inserts IMessageService after
+ * ISessionService; W7.2 will insert IPromptService after IMessageService):
  *   ILogger → IRestGateway → IConnectionRegistry → ISessionClientsService →
  *   IEventBus → IApprovalBroker → IQuestionBroker → IWSGateway →
- *   IHarnessBridge → ISessionService
+ *   IHarnessBridge → ISessionService → IMessageService
  *
  * Expected dispose order (reverse):
- *   ISessionService → IHarnessBridge → IWSGateway → IQuestionBroker →
- *   IApprovalBroker → IEventBus → ISessionClientsService → IConnectionRegistry
- *   → IRestGateway → ILogger
+ *   IMessageService → ISessionService → IHarnessBridge → IWSGateway →
+ *   IQuestionBroker → IApprovalBroker → IEventBus → ISessionClientsService →
+ *   IConnectionRegistry → IRestGateway → ILogger
  *
- * The third (focused) test verifies SessionClients drops AFTER EventBus so
- * the bus has stopped publishing before its subscriber index goes away —
- * the same logic that protects WSGateway-before-brokers.
+ * Focused invariants:
+ *   - WSGateway disposes BEFORE brokers (W5.1)
+ *   - SessionClients disposes AFTER EventBus (W5.2)
+ *   - ISessionService disposes BEFORE IHarnessBridge (W6.2)
+ *   - IMessageService disposes BEFORE IHarnessBridge (W7.1)
  */
 
 import { describe, expect, it } from 'vitest';
@@ -38,6 +41,7 @@ import {
   IApprovalBroker,
   IEventBus,
   IHarnessBridge,
+  IMessageService,
   IQuestionBroker,
   ISessionService,
 } from '@moonshot-ai/services';
@@ -57,8 +61,8 @@ function makeRecorder<T>(name: string, sink: string[]): T & IDisposable {
   } as T & IDisposable;
 }
 
-describe('Dispose order is reverse-of-construction (W5.1 closes W4 gap, extended W6.2 for ISessionService)', () => {
-  it('records 10 services in exact reverse order', () => {
+describe('Dispose order is reverse-of-construction (W5.1 closes W4 gap; W6.2 added ISessionService; W7.1 adds IMessageService)', () => {
+  it('records 11 services in exact reverse order', () => {
     const order: string[] = [];
 
     const services = new ServiceCollection(
@@ -72,6 +76,7 @@ describe('Dispose order is reverse-of-construction (W5.1 closes W4 gap, extended
       [IWSGateway, makeRecorder('IWSGateway', order)],
       [IHarnessBridge, makeRecorder('IHarnessBridge', order)],
       [ISessionService, makeRecorder('ISessionService', order)],
+      [IMessageService, makeRecorder('IMessageService', order)],
     );
     const ix = new InstantiationService(services);
 
@@ -87,11 +92,13 @@ describe('Dispose order is reverse-of-construction (W5.1 closes W4 gap, extended
       a.get(IWSGateway);
       a.get(IHarnessBridge);
       a.get(ISessionService);
+      a.get(IMessageService);
     });
 
     ix.dispose();
 
     expect(order).toEqual([
+      'IMessageService',
       'ISessionService',
       'IHarnessBridge',
       'IWSGateway',
@@ -174,5 +181,20 @@ describe('Dispose order is reverse-of-construction (W5.1 closes W4 gap, extended
     ix.dispose();
     // ISessionService disposes BEFORE IHarnessBridge — reverse of construction.
     expect(order.indexOf('ISessionService')).toBeLessThan(order.indexOf('IHarnessBridge'));
+  });
+
+  it('IMessageService disposes BEFORE IHarnessBridge so the service can rely on a live bridge during its own teardown (W7.1)', () => {
+    const order: string[] = [];
+    const services = new ServiceCollection(
+      [IHarnessBridge, makeRecorder('IHarnessBridge', order)],
+      [IMessageService, makeRecorder('IMessageService', order)],
+    );
+    const ix = new InstantiationService(services);
+    ix.invokeFunction((a) => {
+      a.get(IHarnessBridge);
+      a.get(IMessageService);
+    });
+    ix.dispose();
+    expect(order.indexOf('IMessageService')).toBeLessThan(order.indexOf('IHarnessBridge'));
   });
 });

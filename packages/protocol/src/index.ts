@@ -20,8 +20,10 @@ export * from './ws-control';
 // Entity schemas (cross-endpoint). Keep these one level above `./rest/` so
 // per-endpoint REST schemas can import them without circular ref.
 export * from './session';
+export * from './message';
 
 // REST endpoint shapes (per-endpoint Zod schemas + TS types). Mirrors
 // REST.md §3.x; each file under `./rest/` owns ONE endpoint family.
 export * from './rest/meta';
 export * from './rest/session';
+export * from './rest/message';

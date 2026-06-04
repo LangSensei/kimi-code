@@ -31,7 +31,9 @@ import {
 } from '@moonshot-ai/agent-core';
 
 import { HarnessBridge, IHarnessBridge } from './bridge/harness-bridge';
+import { MessageServiceImpl } from './impls/message-service-impl';
 import { SessionServiceImpl } from './impls/session-service-impl';
+import { IMessageService } from './interfaces/message-service';
 import { ISessionService } from './interfaces/session-service';
 
 export type ServiceModuleEntry = readonly [
@@ -52,5 +54,11 @@ export function defaultServicesModule(): ReadonlyArray<ServiceModuleEntry> {
     // then `services.set(ISessionService, instance)`. The descriptor entry
     // documents that ISessionService is part of the canonical service set.
     [ISessionService, new SyncDescriptor(SessionServiceImpl), InstantiationType.Eager],
+    // W7.1 / Chain 3 — `IMessageService`. Same wiring story as `ISessionService`:
+    // `MessageServiceImpl` ctor takes `IHarnessBridge`; W2 has no ctor-arg DI so
+    // the daemon's `start.ts` calls `ix.createInstance(MessageServiceImpl, a.get(IHarnessBridge))`
+    // and `services.set(IMessageService, instance)`. The descriptor entry is the
+    // canonical declaration of the service set.
+    [IMessageService, new SyncDescriptor(MessageServiceImpl), InstantiationType.Eager],
   ] as const;
 }

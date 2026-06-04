@@ -7,8 +7,10 @@ import {
   IApprovalBroker,
   IEventBus,
   IHarnessBridge,
+  IMessageService,
   IQuestionBroker,
   ISessionService,
+  MessageServiceImpl,
   SessionServiceImpl,
   type HarnessBridgeOptions,
 } from '@moonshot-ai/services';
@@ -20,6 +22,7 @@ import { installErrorHandler } from './error-handler.js';
 import { acquireLock, DaemonLockedError } from './lock.js';
 import { createDaemonLogger, type DaemonLogLevel, type DaemonLogger } from './logger.js';
 import { resolveRequestId } from './request-id.js';
+import { registerMessagesRoutes } from './routes/messages.js';
 import { registerMetaRoute } from './routes/meta.js';
 import { registerSessionsRoutes } from './routes/sessions.js';
 import { DaemonApprovalBroker } from './services/approval-broker.js';
@@ -160,6 +163,9 @@ export async function startDaemon(opts: DaemonStartOptions): Promise<RunningDaem
   // container is fully wired (we await app.ready() + bridge.ready() before
   // listen() opens the socket).
   registerSessionsRoutes(app as unknown as Parameters<typeof registerSessionsRoutes>[0], ix);
+  // W7.1 / Chain 3 — register `/v1/sessions/{sid}/messages*` routes. Same
+  // wiring story: handlers resolve `IMessageService` per-request through ix.
+  registerMessagesRoutes(app as unknown as Parameters<typeof registerMessagesRoutes>[0], ix);
 
   // Fastify lazily creates the raw `http.Server`. `WSGateway` (W5.1) needs
   // `app.server` to attach an `'upgrade'` listener — `app.ready()` populates
@@ -254,6 +260,15 @@ export async function startDaemon(opts: DaemonStartOptions): Promise<RunningDaem
       const sessionService = ix.createInstance(SessionServiceImpl, a.get(IHarnessBridge));
       services.set(ISessionService, sessionService);
       a.get(ISessionService);
+
+      // W7.1 / Chain 3 — IMessageService. Same wiring pattern; insert AFTER
+      // ISessionService so reverse-dispose order is
+      // [..., IMessageService, ISessionService, IHarnessBridge, ...].
+      // Both services depend on a live bridge during their dispose; bridge
+      // disposes LAST among them.
+      const messageService = ix.createInstance(MessageServiceImpl, a.get(IHarnessBridge));
+      services.set(IMessageService, messageService);
+      a.get(IMessageService);
 
       return built;
     });

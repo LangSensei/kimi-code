@@ -24,6 +24,12 @@ export {
   SessionServiceImpl,
   toProtocolSession,
 } from './impls/session-service-impl';
+export {
+  MessageServiceImpl,
+  deriveMessageId,
+  parseMessageId,
+  toProtocolMessage,
+} from './impls/message-service-impl';
 // NOTE: `registerHarnessBridge` (./bridge/lifecycle.ts) is intentionally not
 // re-exported. `defaultServicesModule()` is the canonical wiring path; the
 // registry-style helper exists only for legacy side-effect-on-import contexts.

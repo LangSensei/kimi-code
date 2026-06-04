@@ -15,3 +15,5 @@ export { IQuestionBroker } from './question-broker';
 export type { QuestionRequest, QuestionResult } from './question-broker';
 export { ISessionService, SessionNotFoundError } from './session-service';
 export type { SessionListQuery } from './session-service';
+export { IMessageService, MessageNotFoundError } from './message-service';
+export type { MessageListQuery } from './message-service';

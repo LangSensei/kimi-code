@@ -1,6 +1,10 @@
 /**
  * Barrel for broker interfaces. Each interface pairs a TS type with a
  * `createDecorator`-built `ServiceIdentifier` value of the same name.
+ *
+ * Positive (daemon→harness) service interfaces (`ISessionService`, ...)
+ * land here as Phase 1 chains add them. Each gets a paired impl in
+ * `../impls/` plus a `defaultServicesModule()` entry.
  */
 
 export { IEventBus } from './event-bus';
@@ -9,3 +13,5 @@ export { IApprovalBroker } from './approval-broker';
 export type { ApprovalRequest, ApprovalResponse } from './approval-broker';
 export { IQuestionBroker } from './question-broker';
 export type { QuestionRequest, QuestionResult } from './question-broker';
+export { ISessionService, SessionNotFoundError } from './session-service';
+export type { SessionListQuery } from './session-service';

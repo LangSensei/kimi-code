@@ -31,6 +31,8 @@ import {
 } from '@moonshot-ai/agent-core';
 
 import { HarnessBridge, IHarnessBridge } from './bridge/harness-bridge';
+import { SessionServiceImpl } from './impls/session-service-impl';
+import { ISessionService } from './interfaces/session-service';
 
 export type ServiceModuleEntry = readonly [
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -43,5 +45,12 @@ export type ServiceModuleEntry = readonly [
 export function defaultServicesModule(): ReadonlyArray<ServiceModuleEntry> {
   return [
     [IHarnessBridge, new SyncDescriptor(HarnessBridge), InstantiationType.Eager],
+    // W6.2 / Chain 2 — `ISessionService`. The descriptor lacks staticArguments
+    // (SessionServiceImpl ctor needs IHarnessBridge). W2 has no ctor-arg DI,
+    // so this descriptor is informational; the daemon's `start.ts` wires the
+    // instance via `ix.createInstance(SessionServiceImpl, a.get(IHarnessBridge))`
+    // then `services.set(ISessionService, instance)`. The descriptor entry
+    // documents that ISessionService is part of the canonical service set.
+    [ISessionService, new SyncDescriptor(SessionServiceImpl), InstantiationType.Eager],
   ] as const;
 }

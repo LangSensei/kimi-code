@@ -8,6 +8,8 @@ import {
   IEventBus,
   IHarnessBridge,
   IQuestionBroker,
+  ISessionService,
+  SessionServiceImpl,
   type HarnessBridgeOptions,
 } from '@moonshot-ai/services';
 import Fastify from 'fastify';
@@ -19,6 +21,7 @@ import { acquireLock, DaemonLockedError } from './lock.js';
 import { createDaemonLogger, type DaemonLogLevel, type DaemonLogger } from './logger.js';
 import { resolveRequestId } from './request-id.js';
 import { registerMetaRoute } from './routes/meta.js';
+import { registerSessionsRoutes } from './routes/sessions.js';
 import { DaemonApprovalBroker } from './services/approval-broker.js';
 import { ConnectionRegistry, IConnectionRegistry } from './services/connection-registry.js';
 import { DaemonEventBus } from './services/event-bus.js';
@@ -132,6 +135,32 @@ export async function startDaemon(opts: DaemonStartOptions): Promise<RunningDaem
     startedAt,
   });
 
+  // Seed the container with the two pre-built instances. They become "live"
+  // (= recorded in _constructionOrder) only when first accessed via the
+  // accessor below — so the order in the later `invokeFunction` block is
+  // what actually determines disposal order.
+  //
+  // We construct the container BEFORE `app.ready()` so route modules can
+  // capture `ix` by reference and resolve services at REQUEST time. Fastify
+  // locks new route registration after `app.ready()`, so any module that
+  // needs to `app.post(...)` etc. must register before the ready gate. The
+  // service graph is filled in immediately below — completed BEFORE the
+  // first request can land (we still `await app.ready()`, then `bridge.ready()`,
+  // then `IRestGateway.listen()`).
+  const services = new ServiceCollection(
+    [ILogger, new PinoLogger(pinoLogger)],
+    [IRestGateway, new FastifyRestGateway(app)],
+  );
+  const ix = new InstantiationService(services);
+
+  // W6.2 / Chain 2 — register `/v1/sessions/*` routes. The route module
+  // captures `ix` by reference; per-request `accessor.get(ISessionService)`
+  // dispatches against whatever's in the container at that moment. We
+  // populate ISessionService below; by the time the first request lands the
+  // container is fully wired (we await app.ready() + bridge.ready() before
+  // listen() opens the socket).
+  registerSessionsRoutes(app as unknown as Parameters<typeof registerSessionsRoutes>[0], ix);
+
   // Fastify lazily creates the raw `http.Server`. `WSGateway` (W5.1) needs
   // `app.server` to attach an `'upgrade'` listener — `app.ready()` populates
   // it without binding to a port (that happens later in `IRestGateway.listen`).
@@ -141,16 +170,6 @@ export async function startDaemon(opts: DaemonStartOptions): Promise<RunningDaem
     lockHandle.release();
     throw err;
   }
-
-  // Seed the container with the two pre-built instances. They become "live"
-  // (= recorded in _constructionOrder) only when first accessed via the
-  // accessor below — so the order in the next `invokeFunction` block is what
-  // actually determines disposal order.
-  const services = new ServiceCollection(
-    [ILogger, new PinoLogger(pinoLogger)],
-    [IRestGateway, new FastifyRestGateway(app)],
-  );
-  const ix = new InstantiationService(services);
 
   // Phase 1: touch logger + gateway in the intended construction order so
   // they're recorded for reverse-teardown. Then build the broker stubs
@@ -224,6 +243,18 @@ export async function startDaemon(opts: DaemonStartOptions): Promise<RunningDaem
       services.set(IHarnessBridge, built);
       // Touch IHarnessBridge so it's recorded for reverse-teardown.
       a.get(IHarnessBridge);
+
+      // W6.2 / Chain 2 — ISessionService. Same wiring pattern as HarnessBridge:
+      // SessionServiceImpl's ctor takes IHarnessBridge but the descriptor in
+      // defaultServicesModule() lacks staticArguments + W2 has no ctor-arg DI.
+      // We createInstance + services.set + a.get to lock construction order:
+      // [..., IHarnessBridge, ISessionService]. Reverse-dispose then runs
+      // ISessionService BEFORE IHarnessBridge — the service's dispose can't
+      // accidentally call back into a torn-down bridge.
+      const sessionService = ix.createInstance(SessionServiceImpl, a.get(IHarnessBridge));
+      services.set(ISessionService, sessionService);
+      a.get(ISessionService);
+
       return built;
     });
   } catch (err) {

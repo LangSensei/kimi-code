@@ -20,6 +20,10 @@ export {
   defaultServicesModule,
   type ServiceModuleEntry,
 } from './module';
+export {
+  SessionServiceImpl,
+  toProtocolSession,
+} from './impls/session-service-impl';
 // NOTE: `registerHarnessBridge` (./bridge/lifecycle.ts) is intentionally not
 // re-exported. `defaultServicesModule()` is the canonical wiring path; the
 // registry-style helper exists only for legacy side-effect-on-import contexts.

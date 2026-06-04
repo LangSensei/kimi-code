@@ -24,4 +24,6 @@ export {
   IApprovalBroker,
   IQuestionBroker,
   IHarnessBridge,
+  ISessionService,
+  SessionNotFoundError,
 } from '@moonshot-ai/services';

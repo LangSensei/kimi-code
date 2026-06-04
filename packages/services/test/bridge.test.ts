@@ -211,7 +211,11 @@ describe('defaultServicesModule() composition (W3.2)', () => {
   it('returns a HarnessBridge descriptor that composes with the DI container', async () => {
     const { eventBus, approvalBroker, questionBroker } = makeBrokers();
     const moduleEntries = defaultServicesModule();
-    expect(moduleEntries).toHaveLength(1);
+    // W6.2 added ISessionService; the array grows as Chains land. We assert
+    // IHarnessBridge is the FIRST entry (its position matters because the
+    // daemon's start.ts uses createInstance + services.set on top of the
+    // descriptor — the order documents the canonical construction sequence).
+    expect(moduleEntries.length).toBeGreaterThanOrEqual(1);
     expect(moduleEntries[0]![0]).toBe(IHarnessBridge);
     expect(moduleEntries[0]![1]).toBeInstanceOf(SyncDescriptor);
 

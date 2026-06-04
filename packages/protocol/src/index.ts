@@ -25,6 +25,7 @@ export * from './approval';
 export * from './question';
 export * from './tool';
 export * from './task';
+export * from './fs';
 
 // REST endpoint shapes (per-endpoint Zod schemas + TS types). Mirrors
 // REST.md §3.x; each file under `./rest/` owns ONE endpoint family.
@@ -36,3 +37,4 @@ export * from './rest/approval';
 export * from './rest/question';
 export * from './rest/tool';
 export * from './rest/task';
+export * from './rest/fs';

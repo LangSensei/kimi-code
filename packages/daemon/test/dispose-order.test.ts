@@ -12,14 +12,14 @@
  * array. Touch each service in CONSTRUCTION order (matches `start.ts`), then
  * call `ix.dispose()`. Assert the recorded array is REVERSE of construction.
  *
- * Construction order under W9.2 (Chain 8):
+ * Construction order under W10 (Chains 9 + 10):
  *   ILogger → IRestGateway → IConnectionRegistry → ISessionClientsService →
  *   IEventBus → IApprovalBroker → IQuestionBroker → IWSGateway →
  *   IHarnessBridge → ISessionService → IMessageService → IPromptService →
- *   IToolService → IMcpService → ITaskService
+ *   IToolService → IMcpService → ITaskService → IFsService
  *
  * Expected dispose order (reverse):
- *   ITaskService → IMcpService → IToolService → IPromptService →
+ *   IFsService → ITaskService → IMcpService → IToolService → IPromptService →
  *   IMessageService → ISessionService → IHarnessBridge → IWSGateway →
  *   IQuestionBroker → IApprovalBroker → IEventBus →
  *   ISessionClientsService → IConnectionRegistry → IRestGateway → ILogger
@@ -35,6 +35,10 @@
  *   - IToolService / IMcpService dispose BEFORE IHarnessBridge (W9.1 —
  *     they're thin adapters; bridge teardown after them is safe).
  *   - ITaskService disposes BEFORE IHarnessBridge (W9.2 — same).
+ *   - IFsService disposes BEFORE ISessionService (W10 — fs reads
+ *     `session.metadata.cwd` during its lifetime; on dispose we just
+ *     clear the .gitignore cache, but the construction-after-session
+ *     convention places the dispose first regardless).
  */
 
 import { describe, expect, it } from 'vitest';
@@ -58,6 +62,7 @@ import {
 } from '@moonshot-ai/services';
 
 import { IConnectionRegistry } from '../src/services/connection-registry';
+import { IFsService } from '../src/services/fs-service';
 import { ILogger } from '../src/services/logger';
 import { IRestGateway } from '../src/services/rest-gateway';
 import { ISessionClientsService } from '../src/services/session-clients';
@@ -72,8 +77,8 @@ function makeRecorder<T>(name: string, sink: string[]): T & IDisposable {
   } as T & IDisposable;
 }
 
-describe('Dispose order is reverse-of-construction (W5.1 closes W4 gap; W6.2 added ISessionService; W7 adds IMessageService + IPromptService; W9.1 adds IToolService + IMcpService; W9.2 adds ITaskService)', () => {
-  it('records 15 services in exact reverse order', () => {
+describe('Dispose order is reverse-of-construction (W5.1 closes W4 gap; W6.2 added ISessionService; W7 adds IMessageService + IPromptService; W9.1 adds IToolService + IMcpService; W9.2 adds ITaskService; W10 adds IFsService)', () => {
+  it('records 16 services in exact reverse order', () => {
     const order: string[] = [];
 
     const services = new ServiceCollection(
@@ -92,6 +97,7 @@ describe('Dispose order is reverse-of-construction (W5.1 closes W4 gap; W6.2 add
       [IToolService, makeRecorder('IToolService', order)],
       [IMcpService, makeRecorder('IMcpService', order)],
       [ITaskService, makeRecorder('ITaskService', order)],
+      [IFsService, makeRecorder('IFsService', order)],
     );
     const ix = new InstantiationService(services);
 
@@ -112,11 +118,13 @@ describe('Dispose order is reverse-of-construction (W5.1 closes W4 gap; W6.2 add
       a.get(IToolService);
       a.get(IMcpService);
       a.get(ITaskService);
+      a.get(IFsService);
     });
 
     ix.dispose();
 
     expect(order).toEqual([
+      'IFsService',
       'ITaskService',
       'IMcpService',
       'IToolService',
@@ -272,5 +280,22 @@ describe('Dispose order is reverse-of-construction (W5.1 closes W4 gap; W6.2 add
     });
     ix.dispose();
     expect(order.indexOf('ITaskService')).toBeLessThan(order.indexOf('IHarnessBridge'));
+  });
+
+  it('IFsService disposes BEFORE ISessionService so the cwd lookup stays live during its dispose (W10)', () => {
+    const order: string[] = [];
+    const services = new ServiceCollection(
+      [ISessionService, makeRecorder('ISessionService', order)],
+      [IFsService, makeRecorder('IFsService', order)],
+    );
+    const ix = new InstantiationService(services);
+    ix.invokeFunction((a) => {
+      a.get(ISessionService);
+      a.get(IFsService);
+    });
+    ix.dispose();
+    expect(order.indexOf('IFsService')).toBeLessThan(
+      order.indexOf('ISessionService'),
+    );
   });
 });

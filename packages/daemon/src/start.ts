@@ -30,6 +30,7 @@ import { installErrorHandler } from './error-handler.js';
 import { acquireLock, DaemonLockedError } from './lock.js';
 import { createDaemonLogger, type DaemonLogLevel, type DaemonLogger } from './logger.js';
 import { resolveRequestId } from './request-id.js';
+import { registerFsRoutes } from './routes/fs.js';
 import { registerMessagesRoutes } from './routes/messages.js';
 import { registerMetaRoute } from './routes/meta.js';
 import { registerPromptsRoutes } from './routes/prompts.js';
@@ -41,6 +42,7 @@ import { registerToolsRoutes } from './routes/tools.js';
 import { DaemonApprovalBroker } from './services/approval-broker.js';
 import { ConnectionRegistry, IConnectionRegistry } from './services/connection-registry.js';
 import { DaemonEventBus } from './services/event-bus.js';
+import { FsServiceImpl, IFsService } from './services/fs-service.js';
 import { ILogger, PinoLogger } from './services/logger.js';
 import { DaemonQuestionBroker } from './services/question-broker.js';
 import { FastifyRestGateway, IRestGateway } from './services/rest-gateway.js';
@@ -214,6 +216,15 @@ export async function startDaemon(opts: DaemonStartOptions): Promise<RunningDaem
     app as unknown as Parameters<typeof registerTasksRoutes>[0],
     ix,
   );
+  // W10 / Chains 9 + 10 — register `/v1/sessions/{sid}/fs:*` routes.
+  // POST :list / :read / :list_many / :stat / :stat_many — daemon-OWN
+  // service, no agent-core bridge involved. Path safety is the central
+  // correctness concern; every input path flows through
+  // `resolveSafePath(cwd, input)` before any Node fs syscall.
+  registerFsRoutes(
+    app as unknown as Parameters<typeof registerFsRoutes>[0],
+    ix,
+  );
 
   // Fastify lazily creates the raw `http.Server`. `WSGateway` (W5.1) needs
   // `app.server` to attach an `'upgrade'` listener — `app.ready()` populates
@@ -368,6 +379,16 @@ export async function startDaemon(opts: DaemonStartOptions): Promise<RunningDaem
       const taskService = ix.createInstance(TaskServiceImpl, a.get(IHarnessBridge));
       services.set(ITaskService, taskService);
       a.get(ITaskService);
+
+      // W10 / Chains 9 + 10 — IFsService. DAEMON-OWN service (not bridged
+      // via IHarnessBridge — fs operates on `session.metadata.cwd`
+      // directly). Depends only on ISessionService for the cwd lookup.
+      // Construction order: [..., ITaskService, IFsService]. Reverse
+      // dispose runs IFsService FIRST (clears its .gitignore matcher
+      // cache) so the session service is still live during its dispose.
+      const fsService = ix.createInstance(FsServiceImpl, a.get(ISessionService));
+      services.set(IFsService, fsService);
+      a.get(IFsService);
 
       return built;
     });

@@ -323,9 +323,15 @@ importers:
 
   packages/daemon:
     dependencies:
+      '@moonshot-ai/agent-core':
+        specifier: workspace:^
+        version: link:../agent-core
       '@moonshot-ai/protocol':
         specifier: workspace:^
         version: link:../protocol
+      '@moonshot-ai/services':
+        specifier: workspace:^
+        version: link:../services
       fastify:
         specifier: ^5.1.0
         version: 5.8.5

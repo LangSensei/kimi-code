@@ -1,9 +1,14 @@
 /**
- * `startDaemon` + lock integration (ROADMAP P0.12).
+ * `startDaemon` + lock integration + DI wiring (ROADMAP P0.12 + P0.14).
  *
  * Bind to port 0 → ephemeral port; tmpdir lock path → no `~/.kimi` interference.
  * Tests share the assertion that the lock file appears alongside the listener
  * and vanishes on close, and that a second startDaemon raises DaemonLockedError.
+ *
+ * The DI graph end-to-end is exercised implicitly: every startDaemon call
+ * constructs ILogger, IRestGateway, IEventBus, IApprovalBroker,
+ * IQuestionBroker, and IHarnessBridge in order. Failure modes there (missing
+ * service, wrong ctor args) would surface as a startDaemon reject.
  */
 
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -14,15 +19,29 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { pino } from 'pino';
 
-import { DaemonLockedError, startDaemon, type LockContents, type RunningDaemon } from '../src';
+import {
+  DaemonLockedError,
+  IApprovalBroker,
+  IEventBus,
+  IHarnessBridge,
+  ILogger,
+  IQuestionBroker,
+  IRestGateway,
+  startDaemon,
+  type LockContents,
+  type RunningDaemon,
+} from '../src';
 
 let tmpDir: string;
 let lockPath: string;
+let bridgeHome: string;
 const running: RunningDaemon[] = [];
 
 beforeEach(() => {
   tmpDir = mkdtempSync(join(tmpdir(), 'kimi-daemon-start-test-'));
   lockPath = join(tmpDir, 'lock');
+  // Isolate KimiCore's `~/.kimi` lookup — bridge construction touches it via plugin discovery.
+  bridgeHome = mkdtempSync(join(tmpdir(), 'kimi-daemon-start-home-'));
 });
 
 afterEach(async () => {
@@ -35,21 +54,28 @@ afterEach(async () => {
     }
   }
   rmSync(tmpDir, { recursive: true, force: true });
+  rmSync(bridgeHome, { recursive: true, force: true });
 });
 
 function silentLogger() {
   return pino({ level: 'silent' });
 }
 
+async function spawn(): Promise<RunningDaemon> {
+  const r = await startDaemon({
+    host: '127.0.0.1',
+    port: 0,
+    lockPath,
+    logger: silentLogger(),
+    bridgeOptions: { homeDir: bridgeHome },
+  });
+  running.push(r);
+  return r;
+}
+
 describe('startDaemon — lock + healthz smoke', () => {
   it('acquires the lock and writes pid/port; close releases', async () => {
-    const r = await startDaemon({
-      host: '127.0.0.1',
-      port: 0,
-      lockPath,
-      logger: silentLogger(),
-    });
-    running.push(r);
+    const r = await spawn();
 
     expect(existsSync(lockPath)).toBe(true);
     const stored = JSON.parse(readFileSync(lockPath, 'utf8')) as LockContents;
@@ -63,29 +89,43 @@ describe('startDaemon — lock + healthz smoke', () => {
   });
 
   it('second startDaemon with the same lockPath throws DaemonLockedError', async () => {
-    const first = await startDaemon({
-      host: '127.0.0.1',
-      port: 0,
-      lockPath,
-      logger: silentLogger(),
-    });
-    running.push(first);
-
-    await expect(
-      startDaemon({ host: '127.0.0.1', port: 0, lockPath, logger: silentLogger() }),
-    ).rejects.toBeInstanceOf(DaemonLockedError);
+    await spawn();
+    await expect(spawn()).rejects.toBeInstanceOf(DaemonLockedError);
   });
 
   it('close() is idempotent', async () => {
-    const r = await startDaemon({
-      host: '127.0.0.1',
-      port: 0,
-      lockPath,
-      logger: silentLogger(),
-    });
-    running.push(r);
+    const r = await spawn();
     await r.close();
     await r.close(); // second call is a no-op (would throw on double-app.close otherwise)
     expect(existsSync(lockPath)).toBe(false);
   });
 });
+
+describe('startDaemon — DI container wiring', () => {
+  it('exposes all 6 DI services through running.services', async () => {
+    const r = await spawn();
+    // Every decorator should resolve. .get() would throw "No service registered"
+    // if any were missing.
+    r.services.invokeFunction((a) => {
+      expect(a.get(ILogger)).toBeDefined();
+      expect(a.get(IRestGateway)).toBeDefined();
+      expect(a.get(IEventBus)).toBeDefined();
+      expect(a.get(IApprovalBroker)).toBeDefined();
+      expect(a.get(IQuestionBroker)).toBeDefined();
+      const bridge = a.get(IHarnessBridge);
+      expect(bridge).toBeDefined();
+      expect(typeof bridge.rpc).toBe('object');
+      expect(typeof bridge.dispose).toBe('function');
+    });
+  });
+
+  it('HarnessBridge.rpc rejects after the daemon is closed (dispose cascade)', async () => {
+    const r = await spawn();
+    // Grab a bridge reference BEFORE close — after close the container is disposed
+    // and a.get(IHarnessBridge) would throw on the dead InstantiationService.
+    const bridge = r.services.invokeFunction((a) => a.get(IHarnessBridge));
+    await r.close();
+    await expect(bridge.rpc.getCoreInfo({})).rejects.toThrow(/disposed/);
+  });
+});
+

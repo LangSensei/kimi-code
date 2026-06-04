@@ -12,11 +12,13 @@ import {
   IPromptService,
   IQuestionBroker,
   ISessionService,
+  ITaskService,
   IToolService,
   McpServiceImpl,
   MessageServiceImpl,
   PromptServiceImpl,
   SessionServiceImpl,
+  TaskServiceImpl,
   ToolServiceImpl,
   type HarnessBridgeOptions,
 } from '@moonshot-ai/services';
@@ -34,6 +36,7 @@ import { registerPromptsRoutes } from './routes/prompts.js';
 import { registerApprovalsRoutes } from './routes/approvals.js';
 import { registerQuestionsRoutes } from './routes/questions.js';
 import { registerSessionsRoutes } from './routes/sessions.js';
+import { registerTasksRoutes } from './routes/tasks.js';
 import { registerToolsRoutes } from './routes/tools.js';
 import { DaemonApprovalBroker } from './services/approval-broker.js';
 import { ConnectionRegistry, IConnectionRegistry } from './services/connection-registry.js';
@@ -205,6 +208,12 @@ export async function startDaemon(opts: DaemonStartOptions): Promise<RunningDaem
     app as unknown as Parameters<typeof registerToolsRoutes>[0],
     ix,
   );
+  // W9.2 / Chain 8 — register `/v1/sessions/{sid}/tasks*` routes.
+  // list/get/cancel with 40406 + 40904 + the 5th `:tail` (action :cancel).
+  registerTasksRoutes(
+    app as unknown as Parameters<typeof registerTasksRoutes>[0],
+    ix,
+  );
 
   // Fastify lazily creates the raw `http.Server`. `WSGateway` (W5.1) needs
   // `app.server` to attach an `'upgrade'` listener — `app.ready()` populates
@@ -353,6 +362,12 @@ export async function startDaemon(opts: DaemonStartOptions): Promise<RunningDaem
       const mcpService = ix.createInstance(McpServiceImpl, a.get(IHarnessBridge));
       services.set(IMcpService, mcpService);
       a.get(IMcpService);
+
+      // W9.2 / Chain 8 — ITaskService. Same wiring pattern; appended LAST
+      // so reverse-dispose closes it first among the W9 additions.
+      const taskService = ix.createInstance(TaskServiceImpl, a.get(IHarnessBridge));
+      services.set(ITaskService, taskService);
+      a.get(ITaskService);
 
       return built;
     });

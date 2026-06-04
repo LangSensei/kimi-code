@@ -37,6 +37,7 @@ export type {
 } from './impls/prompt-service-impl';
 export { ToolServiceImpl } from './impls/tool-service-impl';
 export { McpServiceImpl } from './impls/mcp-service-impl';
+export { TaskServiceImpl } from './impls/task-service-impl';
 
 // Adapter helpers (protocol wire shape ↔ in-process SDK shape). One file per
 // reverse-RPC interaction (W8.1: approval, W8.2: question). Daemon REST
@@ -58,6 +59,8 @@ export {
   toProtocolMcpServer,
   type AgentCoreToolInfoLike,
 } from './adapter/tool-adapter';
+// W9.2 / Chain 8 — Background Task adapter.
+export { toProtocolTask, isTerminalStatus } from './adapter/task-adapter';
 // NOTE: `registerHarnessBridge` (./bridge/lifecycle.ts) is intentionally not
 // re-exported. `defaultServicesModule()` is the canonical wiring path; the
 // registry-style helper exists only for legacy side-effect-on-import contexts.

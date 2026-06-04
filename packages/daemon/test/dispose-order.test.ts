@@ -12,17 +12,17 @@
  * array. Touch each service in CONSTRUCTION order (matches `start.ts`), then
  * call `ix.dispose()`. Assert the recorded array is REVERSE of construction.
  *
- * Construction order under W9.1 (Chain 7):
+ * Construction order under W9.2 (Chain 8):
  *   ILogger → IRestGateway → IConnectionRegistry → ISessionClientsService →
  *   IEventBus → IApprovalBroker → IQuestionBroker → IWSGateway →
  *   IHarnessBridge → ISessionService → IMessageService → IPromptService →
- *   IToolService → IMcpService
+ *   IToolService → IMcpService → ITaskService
  *
  * Expected dispose order (reverse):
- *   IMcpService → IToolService → IPromptService → IMessageService →
- *   ISessionService → IHarnessBridge → IWSGateway → IQuestionBroker →
- *   IApprovalBroker → IEventBus → ISessionClientsService →
- *   IConnectionRegistry → IRestGateway → ILogger
+ *   ITaskService → IMcpService → IToolService → IPromptService →
+ *   IMessageService → ISessionService → IHarnessBridge → IWSGateway →
+ *   IQuestionBroker → IApprovalBroker → IEventBus →
+ *   ISessionClientsService → IConnectionRegistry → IRestGateway → ILogger
  *
  * Focused invariants:
  *   - WSGateway disposes BEFORE brokers (W5.1)
@@ -34,6 +34,7 @@
  *     live during its dispose window if it ever needs to flush)
  *   - IToolService / IMcpService dispose BEFORE IHarnessBridge (W9.1 —
  *     they're thin adapters; bridge teardown after them is safe).
+ *   - ITaskService disposes BEFORE IHarnessBridge (W9.2 — same).
  */
 
 import { describe, expect, it } from 'vitest';
@@ -52,6 +53,7 @@ import {
   IPromptService,
   IQuestionBroker,
   ISessionService,
+  ITaskService,
   IToolService,
 } from '@moonshot-ai/services';
 
@@ -70,8 +72,8 @@ function makeRecorder<T>(name: string, sink: string[]): T & IDisposable {
   } as T & IDisposable;
 }
 
-describe('Dispose order is reverse-of-construction (W5.1 closes W4 gap; W6.2 added ISessionService; W7 adds IMessageService + IPromptService; W9.1 adds IToolService + IMcpService)', () => {
-  it('records 14 services in exact reverse order', () => {
+describe('Dispose order is reverse-of-construction (W5.1 closes W4 gap; W6.2 added ISessionService; W7 adds IMessageService + IPromptService; W9.1 adds IToolService + IMcpService; W9.2 adds ITaskService)', () => {
+  it('records 15 services in exact reverse order', () => {
     const order: string[] = [];
 
     const services = new ServiceCollection(
@@ -89,6 +91,7 @@ describe('Dispose order is reverse-of-construction (W5.1 closes W4 gap; W6.2 add
       [IPromptService, makeRecorder('IPromptService', order)],
       [IToolService, makeRecorder('IToolService', order)],
       [IMcpService, makeRecorder('IMcpService', order)],
+      [ITaskService, makeRecorder('ITaskService', order)],
     );
     const ix = new InstantiationService(services);
 
@@ -108,11 +111,13 @@ describe('Dispose order is reverse-of-construction (W5.1 closes W4 gap; W6.2 add
       a.get(IPromptService);
       a.get(IToolService);
       a.get(IMcpService);
+      a.get(ITaskService);
     });
 
     ix.dispose();
 
     expect(order).toEqual([
+      'ITaskService',
       'IMcpService',
       'IToolService',
       'IPromptService',
@@ -252,5 +257,20 @@ describe('Dispose order is reverse-of-construction (W5.1 closes W4 gap; W6.2 add
     expect(order.indexOf('IToolService')).toBeLessThan(order.indexOf('IHarnessBridge'));
     // IMcpService was constructed AFTER IToolService → disposes FIRST.
     expect(order.indexOf('IMcpService')).toBeLessThan(order.indexOf('IToolService'));
+  });
+
+  it('ITaskService disposes BEFORE IHarnessBridge so the bridge stays live during its dispose (W9.2)', () => {
+    const order: string[] = [];
+    const services = new ServiceCollection(
+      [IHarnessBridge, makeRecorder('IHarnessBridge', order)],
+      [ITaskService, makeRecorder('ITaskService', order)],
+    );
+    const ix = new InstantiationService(services);
+    ix.invokeFunction((a) => {
+      a.get(IHarnessBridge);
+      a.get(ITaskService);
+    });
+    ix.dispose();
+    expect(order.indexOf('ITaskService')).toBeLessThan(order.indexOf('IHarnessBridge'));
   });
 });

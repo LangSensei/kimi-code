@@ -29,3 +29,9 @@ export type {
 } from './prompt-service';
 export { IToolService } from './tool-service';
 export { IMcpService, McpServerNotFoundError } from './mcp-service';
+export {
+  ITaskService,
+  TaskAlreadyFinishedError,
+  TaskNotFoundError,
+} from './task-service';
+export type { TaskListQuery } from './task-service';

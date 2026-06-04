@@ -35,11 +35,13 @@ import { McpServiceImpl } from './impls/mcp-service-impl';
 import { MessageServiceImpl } from './impls/message-service-impl';
 import { PromptServiceImpl } from './impls/prompt-service-impl';
 import { SessionServiceImpl } from './impls/session-service-impl';
+import { TaskServiceImpl } from './impls/task-service-impl';
 import { ToolServiceImpl } from './impls/tool-service-impl';
 import { IMcpService } from './interfaces/mcp-service';
 import { IMessageService } from './interfaces/message-service';
 import { IPromptService } from './interfaces/prompt-service';
 import { ISessionService } from './interfaces/session-service';
+import { ITaskService } from './interfaces/task-service';
 import { IToolService } from './interfaces/tool-service';
 
 export type ServiceModuleEntry = readonly [
@@ -76,5 +78,9 @@ export function defaultServicesModule(): ReadonlyArray<ServiceModuleEntry> {
     // so reverse-dispose closes them before the bridge.
     [IToolService, new SyncDescriptor(ToolServiceImpl), InstantiationType.Eager],
     [IMcpService, new SyncDescriptor(McpServiceImpl), InstantiationType.Eager],
+    // W9.2 / Chain 8 — `ITaskService`. Same ctor-arg-via-`createInstance`
+    // wiring as IToolService/IMcpService; appended last so reverse-dispose
+    // closes it first among the new services.
+    [ITaskService, new SyncDescriptor(TaskServiceImpl), InstantiationType.Eager],
   ] as const;
 }

@@ -1,66 +1,125 @@
 /**
  * Core DI types: service identifiers (decorators), accessor, and the public
  * `IInstantiationService` interface. Modelled after VSCode's
- * `InstantiationService`. Pure runtime / no Node deps.
+ * `InstantiationService`.
  *
  * The container itself lives in `./instantiationService.ts`; this file only
  * defines the brands and contracts so `serviceCollection.ts` can stay free of
  * container code.
+ *
+ * P0.3 alignment with krow / VSCode:
+ *  - `createDecorator(name)` is now singleton-per-name: calling it twice with
+ *    the same `name` returns the same identifier. (Previously every call
+ *    minted a fresh callable.)
+ *  - Decorator body actually stashes `{ id, index }` on the ctor as
+ *    `$di$dependencies` own-property metadata (instead of being a no-op).
+ *    `InstantiationService._createInstance` does not yet consume this — that
+ *    wiring lands in P1.1 — so the daemon's existing
+ *    `ix.createInstance(Impl, a.get(IDepA), ...)` call sites remain
+ *    bytewise unchanged.
+ *  - `ServiceIdentifier<T>` exposes `_serviceBrand` (krow naming) instead of
+ *    the prior internal `$serviceMarker`.
  */
+
+/**
+ * Internal metadata utilities shared with `instantiationService.ts`. Not
+ * re-exported from `./index.ts` — this is a private contract between the
+ * decorator factory and the container.
+ */
+// eslint-disable-next-line @typescript-eslint/no-namespace
+export namespace _util {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  export const serviceIds = new Map<string, ServiceIdentifier<any>>();
+  export const DI_TARGET = '$di$target';
+  export const DI_DEPENDENCIES = '$di$dependencies';
+
+  export function getServiceDependencies(
+    ctor: DI_TARGET_OBJ,
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  ): { id: ServiceIdentifier<any>; index: number }[] {
+    return ctor[DI_DEPENDENCIES] || [];
+  }
+
+  // eslint-disable-next-line @typescript-eslint/no-unsafe-function-type
+  export interface DI_TARGET_OBJ extends Function {
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-function-type
+    [DI_TARGET]: Function;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    [DI_DEPENDENCIES]: { id: ServiceIdentifier<any>; index: number }[];
+  }
+}
+
+/** Branded service shape used by `GetLeadingNonServiceArgs` and friends. */
+export type BrandedService = { _serviceBrand: undefined };
 
 /**
  * A branded identifier for a service. At the value level a `ServiceIdentifier`
- * is callable so it can stand in as a TypeScript parameter decorator in future
- * commits (`constructor(@ILogger logger: ILogger)`). The brand fields are
- * never read; they exist purely to keep the structural type unique per-id and
+ * is callable so it can stand in as a TypeScript parameter decorator
+ * (`constructor(@ILogger logger: ILogger)`). The brand field is never read
+ * at runtime; it exists purely to keep the structural type unique per-id and
  * to carry the human-readable name for diagnostics.
  */
 export interface ServiceIdentifier<T> {
-  // Parameter-decorator callable signature (used by future
-  // `@IFoo`-style ctor-arg decorators; this commit does not consume it).
+  // Parameter-decorator callable signature. Now consumed:
+  // `storeServiceDependency(id, target, index)` is called on application.
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  <U>(target: any, key: string | symbol, index: number): void;
-
-  /** Human-readable diagnostic name passed to `createDecorator`. */
-  readonly serviceName: string;
+  (target: any, key: string | symbol, index: number): void;
 
   /** Phantom marker so two decorators with different `T` are not assignable. */
-  readonly $serviceMarker: { readonly _: T };
+  readonly _serviceBrand: { readonly _: T };
+
+  toString(): string;
 }
 
 /**
- * Mints a unique service identifier. Each call returns a fresh callable with
- * a unique brand — calling `createDecorator('logger')` twice produces two
- * distinct identifiers (they share a name but not identity).
+ * Append `{ id, index }` to the ctor's `$di$dependencies` own-property metadata
+ * array. If the ctor already has an own `$di$target` pointing at itself the
+ * metadata array is mine — push. Otherwise (likely inherited from a parent
+ * class via prototype lookup) reinitialise so subclasses don't accidentally
+ * mutate the parent's array.
+ */
+function storeServiceDependency(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  id: ServiceIdentifier<any>,
+  // eslint-disable-next-line @typescript-eslint/no-unsafe-function-type
+  target: Function,
+  index: number,
+): void {
+  const t = target as _util.DI_TARGET_OBJ;
+  if (t[_util.DI_TARGET] === target) {
+    t[_util.DI_DEPENDENCIES].push({ id, index });
+  } else {
+    t[_util.DI_DEPENDENCIES] = [{ id, index }];
+    t[_util.DI_TARGET] = target;
+  }
+}
+
+/**
+ * Mints a service identifier. **Singleton per name** — calling
+ * `createDecorator('logger')` twice returns the same identifier. This is a
+ * deliberate behavior change to align with VSCode / krow; the previous
+ * implementation minted a fresh callable on every call.
  */
 export function createDecorator<T>(name: string): ServiceIdentifier<T> {
-  // The unique brand lives on the function object itself; we never need
-  // the symbol, only the function reference identity matters for Map keys.
-  const id = function serviceDecorator<U>(
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    _target: any,
-    _key: string | symbol,
-    _index: number,
-  ): void {
-    // No-op in this phase. Once `@IFoo`-injection lands we'll stash dependency
-    // metadata on the target ctor here.
-  } as ServiceIdentifier<T>;
+  const existing = _util.serviceIds.get(name);
+  if (existing) {
+    return existing as ServiceIdentifier<T>;
+  }
 
-  Object.defineProperty(id, 'serviceName', {
-    value: name,
-    enumerable: false,
-    writable: false,
-    configurable: false,
-  });
-  Object.defineProperty(id, '$serviceMarker', {
-    // The marker object itself is unique per-call, which guarantees
-    // structural uniqueness even between two decorators that happen to
-    // share both `T` and `name`.
-    value: { _: undefined as unknown as T },
-    enumerable: false,
-    writable: false,
-    configurable: false,
-  });
+  const id = function serviceDecorator(
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    target: any,
+    _key: string | symbol,
+    index: number,
+  ): void {
+    if (arguments.length !== 3) {
+      throw new Error(
+        '@IServiceName-decorator can only be used to decorate a parameter',
+      );
+    }
+    storeServiceDependency(id, target, index);
+  } as unknown as ServiceIdentifier<T>;
+
   Object.defineProperty(id, 'toString', {
     value: function toString(): string {
       return name;
@@ -69,7 +128,19 @@ export function createDecorator<T>(name: string): ServiceIdentifier<T> {
     writable: false,
     configurable: false,
   });
+
+  _util.serviceIds.set(name, id);
   return id;
+}
+
+/**
+ * Narrows a service identifier to a more specific subtype. Mirrors krow
+ * `instantiation.ts:82-84`.
+ */
+export function refineServiceDecorator<T1, T extends T1>(
+  serviceIdentifier: ServiceIdentifier<T1>,
+): ServiceIdentifier<T> {
+  return serviceIdentifier as ServiceIdentifier<T>;
 }
 
 /**
@@ -83,7 +154,7 @@ export interface ServicesAccessor {
 
 /**
  * The runtime container. See `./instantiationService.ts` for the
- * implementation (lands in W2.2+).
+ * implementation.
  */
 export interface IInstantiationService {
   invokeFunction<R>(fn: (accessor: ServicesAccessor) => R): R;

@@ -133,14 +133,22 @@ export { DaemonLockedError };
  * means the bus has stopped publishing before its subscriber index goes
  * away.
  *
- * **HarnessBridge construction** mirrors `packages/services/test/bridge.test.ts:236-244`:
- * we don't rely on a SyncDescriptor with static args (`defaultServicesModule()`
- * has no `staticArguments`, so direct `accessor.get(IHarnessBridge)` against it
- * would fail). Instead we `ix.createInstance(HarnessBridge, ...brokers, opts)`
- * inside an `invokeFunction`, then `services.set(IHarnessBridge, bridge)` so
- * subsequent `a.get(IHarnessBridge)` returns the same instance and the
- * container records it in its construction-order list (touch via `a.get`
- * before construction finishes).
+ * **HarnessBridge construction** (post-P2.5 migration): `HarnessBridge` ctor is
+ * now decorated `(options, @IEventBus, @IApprovalBroker, @IQuestionBroker)`
+ * — services auto-inject. `defaultServicesModule()` still has no
+ * `staticArguments` for the `options` slot, so direct
+ * `accessor.get(IHarnessBridge)` against the module descriptor would
+ * still construct with `undefined` options. We therefore
+ * `ix.createInstance(HarnessBridge, opts.bridgeOptions ?? {})` inside an
+ * `invokeFunction`, then `services.set(IHarnessBridge, bridge)` so
+ * subsequent `a.get(IHarnessBridge)` returns the same singleton and the
+ * container records it in its construction-order list.
+ *
+ * **Post-P2 wire-up shape**: every `ix.createInstance(...)` rest-arg list
+ * in this function carries ONLY non-service static args (options bags,
+ * closures, external instances). The `a.get(IFoo)` calls that remain
+ * are either (a) construction-order "touch" pins or (b) actual consumer
+ * dispatch (e.g. `a.get(IRestGateway).listen(...)`).
  *
  * **Anti-corruption invariant**: daemon source has zero direct SDK
  * (`packages/node-sdk`) imports — the bridge is the only path to
@@ -272,10 +280,10 @@ export async function startDaemon(opts: DaemonStartOptions): Promise<RunningDaem
     throw err;
   }
 
-  // Phase 1: touch logger + gateway in the intended construction order so
-  // they're recorded for reverse-teardown. Then build the broker stubs
-  // (each takes ILogger via ctor positional arg — W2 has no ctor-arg DI yet,
-  // see W3 handoff §critical constraints).
+  // Touch logger + gateway in the intended construction order so they're
+  // recorded for reverse-teardown. Then build the broker stubs (each takes
+  // a positional `ILogger` static arg — brokers aren't @IFoo-decorated yet;
+  // their direct-instance ctor is still the only construction path).
   let bridge: HarnessBridge;
   try {
     bridge = ix.invokeFunction((a) => {
@@ -463,12 +471,14 @@ export async function startDaemon(opts: DaemonStartOptions): Promise<RunningDaem
       // Construction order: AFTER IFsGitService. Reverse-dispose runs
       // IFsWatcher FIRST (closes every chokidar instance), then
       // IFsGitService, etc.
+      //
+      // P2.6: @ILogger + @ISessionService auto-injected; only `lookup`
+      // (closure over the live registry) and `{}` options remain as
+      // positional static args.
       const registry = a.get(IConnectionRegistry);
       const fsWatcher = ix.createInstance(
         FsWatcherService,
-        a.get(ILogger),
         createConnectionLookup((id) => registry.get(id)),
-        a.get(ISessionService),
         {},
       );
       services.set(IFsWatcher, fsWatcher);
@@ -549,10 +559,12 @@ export async function startDaemon(opts: DaemonStartOptions): Promise<RunningDaem
       // tmpdir); fall back to `~/.kimi`. The bridge also lives under
       // the same root so they co-exist (`<homeDir>/files/` vs.
       // `<homeDir>/<other bridge subdirs>`).
+      //
+      // P2.6: @ILogger auto-injects; only the options bag remains as
+      // a positional static arg.
       const fileStoreHomeDir = opts.bridgeOptions?.homeDir;
       const fileStore = ix.createInstance(
         FileStoreImpl,
-        a.get(ILogger),
         fileStoreHomeDir !== undefined ? { homeDir: fileStoreHomeDir } : {},
       );
       services.set(IFileStore, fileStore);

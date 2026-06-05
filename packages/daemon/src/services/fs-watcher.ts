@@ -114,7 +114,7 @@ import { ISessionService } from '@moonshot-ai/services';
 
 import type { FsChangeEntry, FsChangeAction, FsChangeKind } from '@moonshot-ai/protocol';
 
-import type { ILogger } from './logger.js';
+import { ILogger } from './logger.js';
 // `FsPathEscapesError` and `resolveSafePath` are used by the WS adapter
 // in `start.ts` BEFORE calling into this service; we don't import them
 // here. The watcher only sees pre-validated absolute paths.
@@ -332,15 +332,18 @@ export class FsWatcherService extends Disposable implements IFsWatcher {
   private readonly connections = new Map<string, Map<string, Set<string>>>();
 
   constructor(
-    private readonly logger: ILogger,
+    // P2.6: VSCode-style static-first / services-last. `lookup` is a
+    // closure built at start.ts so it stays a positional static dep;
+    // `options` is the config bag. `logger` + `_sessionService` are
+    // auto-injected via @ILogger / @ISessionService. The
+    // `_sessionService` parameter is intentionally unused (reserved to
+    // lock construction order so IFsWatcher disposes BEFORE
+    // ISessionService — see field doc above) — the leading underscore
+    // keeps the linter quiet.
     private readonly lookup: FsWatcherConnectionLookup,
-    // `sessionService` is taken to lock the construction-order
-    // invariant: `IFsWatcher` disposes BEFORE `ISessionService` so any
-    // in-flight `bindSessionCwd` resolution can rely on a live session
-    // service. Today the WS adapter owns the actual `ISessionService.get`
-    // call so this field is reserved for future use.
-    _sessionService: ISessionService,
-    options: FsWatcherServiceOptions = {},
+    options: FsWatcherServiceOptions,
+    @ILogger private readonly logger: ILogger,
+    @ISessionService _sessionService: ISessionService,
   ) {
     super();
     this.debounceMs = options.debounceMs ?? DEFAULT_DEBOUNCE_MS;

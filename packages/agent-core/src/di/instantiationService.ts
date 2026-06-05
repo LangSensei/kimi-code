@@ -18,6 +18,100 @@ import type {
 import type { IDisposable } from './lifecycle';
 import { ServiceCollection } from './serviceCollection';
 
+// #region -- tracing ---
+//
+// `Trace` is vendored verbatim from krow
+// `packages/core/src/platform/instantiation/instantiationService.ts:7-83`
+// (which in turn is the VSCode original). Currently nothing inside
+// `InstantiationService` calls `traceInvocation` / `branch` / `traceCreation`;
+// the wiring lands together with the Graph-based cycle detection in P1.1 so
+// existing tests stay byte-for-byte identical in this commit. The class is
+// installed now so P1.1 has a smaller diff and the `_enableTracing` flag is
+// a stable construction-time setting.
+
+// eslint-disable-next-line @typescript-eslint/no-unused-vars
+const enum TraceType {
+  None = 0,
+  Creation = 1,
+  Invocation = 2,
+  Branch = 3,
+}
+
+export class Trace {
+
+  static all = new Set<string>();
+
+  private static readonly _None = new class extends Trace {
+    constructor() { super(TraceType.None, null); }
+    override stop() { }
+    override branch() { return this; }
+  };
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  static traceInvocation(_enableTracing: boolean, fn: any): Trace {
+    return !_enableTracing ? Trace._None : new Trace(TraceType.Invocation, fn.name || new Error().stack!.split('\n').slice(3, 4).join('\n'));
+  }
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  static traceCreation(_enableTracing: boolean, ctor: any): Trace {
+    return !_enableTracing ? Trace._None : new Trace(TraceType.Creation, ctor.name);
+  }
+
+  private static _totals: number = 0;
+  private readonly _start: number = Date.now();
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private readonly _dep: [ServiceIdentifier<any>, boolean, Trace?][] = [];
+
+  private constructor(
+    readonly type: TraceType,
+    readonly name: string | null
+  ) { }
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  branch(id: ServiceIdentifier<any>, first: boolean): Trace {
+    const child = new Trace(TraceType.Branch, id.toString());
+    this._dep.push([id, first, child]);
+    return child;
+  }
+
+  stop() {
+    const dur = Date.now() - this._start;
+    Trace._totals += dur;
+
+    let causedCreation = false;
+
+    function printChild(n: number, trace: Trace) {
+      const res: string[] = [];
+      const prefix = new Array(n + 1).join('\t');
+      for (const [id, first, child] of trace._dep) {
+        if (first && child) {
+          causedCreation = true;
+          res.push(`${prefix}CREATES -> ${id}`);
+          const nested = printChild(n + 1, child);
+          if (nested) {
+            res.push(nested);
+          }
+        } else {
+          res.push(`${prefix}uses -> ${id}`);
+        }
+      }
+      return res.join('\n');
+    }
+
+    const lines = [
+      `${this.type === TraceType.Creation ? 'CREATE' : 'CALL'} ${this.name}`,
+      `${printChild(1, this)}`,
+      `DONE, took ${dur.toFixed(2)}ms (grand total ${Trace._totals.toFixed(2)}ms)`
+    ];
+
+    if (dur > 2 || causedCreation) {
+      Trace.all.add(lines.join('\n'));
+    }
+  }
+}
+
+// #endregion
+
 export class InstantiationService implements IInstantiationService {
   /** Parent container in the scope chain (root container has no parent). */
   protected readonly _parent: InstantiationService | null;
@@ -56,6 +150,7 @@ export class InstantiationService implements IInstantiationService {
   constructor(
     public readonly services: ServiceCollection = new ServiceCollection(),
     parent: InstantiationService | null = null,
+    protected readonly _enableTracing: boolean = false,
   ) {
     this._parent = parent;
   }

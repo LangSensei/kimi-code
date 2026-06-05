@@ -17,6 +17,13 @@
  *         PLAN D3: `_inProgress` still catches ctor-body re-entry where a
  *         ctor synchronously calls `accessor.get(self)`. LIFO dispose order
  *         via `_constructionOrder` is preserved per PLAN D8.
+ * - P1.2: `SyncDescriptor.supportsDelayedInstantiation === true` now returns
+ *         a `Proxy` that defers real construction until the first non-event
+ *         property access. `onDid*`/`onWill*` subscriptions made BEFORE
+ *         materialisation are parked in a `LinkedList` and rebound to the
+ *         real event when the proxy resolves. Proxy-materialised instances
+ *         join `_servicesToMaybeDispose` so dispose() tears them down in
+ *         addition to the eager `_constructionOrder` set.
  */
 
 import { SyncDescriptor } from './descriptors';
@@ -32,6 +39,8 @@ import {
 } from './instantiation';
 import type { IDisposable } from './lifecycle';
 import { ServiceCollection } from './serviceCollection';
+import { GlobalIdleValue } from './util/idleValue';
+import { LinkedList } from './util/linkedList';
 
 // #region -- tracing ---
 //
@@ -188,6 +197,18 @@ export class InstantiationService implements IInstantiationService {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   private readonly _activeInstantiations = new Set<ServiceIdentifier<any>>();
 
+  /**
+   * Instances materialised via the delayed-instantiation Proxy path. The
+   * Proxy itself is what callers see (and what was placed into the owning
+   * container by `_setCreatedServiceInstance`), but the underlying real
+   * instance lives behind `idle.value` and is not part of
+   * `_constructionOrder`. We add it here so `dispose()` can still tear it
+   * down — see `dispose()` for the LIFO-first / set-second order (PLAN D8
+   * preserves the kimi LIFO order; krow ONLY has this set).
+   */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private readonly _servicesToMaybeDispose = new Set<any>();
+
   private _disposed = false;
 
   constructor(
@@ -314,10 +335,32 @@ export class InstantiationService implements IInstantiationService {
         } catch {
           // Swallow: a single failed teardown shouldn't strand siblings.
         }
+        this._servicesToMaybeDispose.delete(instance);
       }
     }
     this._instances.clear();
     this._constructionOrder.length = 0;
+
+    // 3) Dispose any Proxy-materialised instances that were NOT seen by the
+    //    LIFO `_constructionOrder` loop (P1.2). Eager services are written
+    //    to `_constructionOrder` via `_setCreatedServiceInstance` and are
+    //    therefore covered above; the lazy Proxy path adds the real instance
+    //    to `_servicesToMaybeDispose` from inside the `GlobalIdleValue`
+    //    executor, but the Proxy itself doesn't carry a `dispose` method —
+    //    so this set is the only handle to the underlying instance. Order
+    //    among Proxy-materialised instances is insertion order; the LIFO
+    //    invariant is intentionally not extended here (PLAN D8 ties LIFO to
+    //    `_constructionOrder`, which only tracks eager construction).
+    for (const candidate of this._servicesToMaybeDispose) {
+      if (candidate && typeof (candidate as Partial<IDisposable>).dispose === 'function') {
+        try {
+          (candidate as IDisposable).dispose();
+        } catch {
+          // Swallow: dispose() must be forgiving.
+        }
+      }
+    }
+    this._servicesToMaybeDispose.clear();
 
     // 3) Drop our back-reference from parent so parent doesn't double-dispose
     //    us later.
@@ -525,8 +568,19 @@ export class InstantiationService implements IInstantiationService {
         // identifier across nested subgraphs).
         const instanceOrDesc = this._getServiceInstanceOrDescriptor(data.id);
         if (instanceOrDesc instanceof SyncDescriptor) {
-          const instance = this._createServiceInstance(data.id, data.desc, data._trace);
-          this._setCreatedServiceInstance(data.id, instance);
+          const lazy = data.desc.supportsDelayedInstantiation;
+          const instance = this._createServiceInstance(
+            data.id,
+            data.desc,
+            lazy,
+            data._trace,
+          );
+          // For lazy services, the returned value is a Proxy; the real
+          // instance lands in `_servicesToMaybeDispose` only after
+          // materialisation. We deposit the Proxy without touching
+          // `_constructionOrder` so dispose() does not accidentally trigger
+          // materialisation just to call a non-existent `.dispose()`.
+          this._setCreatedServiceInstance(data.id, instance, lazy);
         }
         graph.removeNode(data);
       }
@@ -535,28 +589,159 @@ export class InstantiationService implements IInstantiationService {
   }
 
   /**
-   * Construct a service instance via `_createInstance`. Pushes `id` onto the
-   * root-tree `_inProgress` stack so a ctor body calling `accessor.get(self)`
-   * synchronously is caught by `_getOrCreateServiceInstance` as a cycle
-   * (PLAN D3 second defensive layer). `supportsDelayedInstantiation` is
-   * honored only when the Proxy path lands in P1.2; until then this is the
-   * eager path.
+   * Construct a service instance — either eagerly (the default) or wrapped
+   * in a `Proxy` that defers real construction until the first non-event
+   * property access (P1.2).
+   *
+   * Eager path: pushes `id` onto the root-tree `_inProgress` stack so a ctor
+   * body calling `accessor.get(self)` synchronously is caught by
+   * `_getOrCreateServiceInstance` as a cycle (PLAN D3 second defensive
+   * layer). Returns the real instance immediately; the caller writes it
+   * into the owning container via `_setCreatedServiceInstance` which also
+   * stamps `_constructionOrder` for LIFO dispose (PLAN D8).
+   *
+   * Lazy path (`supportsDelayedInstantiation: true`): returns a `Proxy`
+   * over `Object.create(null)` whose `get` trap:
+   *   - For `onDid*` / `onWill*` string keys accessed BEFORE materialisation,
+   *     returns a wrapped `Event` function that parks the listener into a
+   *     `LinkedList<EarlyListenerData>` keyed by the event name. When the
+   *     real instance materialises, every parked listener is replayed by
+   *     calling the real `event(callback, thisArg, disposables)`.
+   *   - For any other key, reads `idle.value` (constructs the real
+   *     instance), caches function references on the proxy target so
+   *     repeat reads short-circuit, and returns the value.
+   *   - `getPrototypeOf` returns `ctor.prototype` so `instanceof Ctor`
+   *     works against the Proxy.
+   *
+   * The real instance is added to `_servicesToMaybeDispose` inside the
+   * `GlobalIdleValue` executor so `dispose()` can tear it down (lazy
+   * instances do not appear in `_constructionOrder`).
+   *
+   * Mirrors krow `instantiationService.ts:335-421`.
    */
   private _createServiceInstance<T>(
     id: ServiceIdentifier<T>,
     desc: SyncDescriptor<T>,
+    supportsDelayedInstantiation: boolean,
     _trace: Trace,
   ): T {
-    const root = this._root();
-    root._inProgress.push(id);
-    try {
-      return this._createInstance<T>(desc.ctor, desc.staticArguments.slice(), _trace);
-    } finally {
-      const popIdx = root._inProgress.lastIndexOf(id);
-      if (popIdx >= 0) {
-        root._inProgress.splice(popIdx, 1);
+    if (!supportsDelayedInstantiation) {
+      const root = this._root();
+      root._inProgress.push(id);
+      try {
+        return this._createInstance<T>(desc.ctor, desc.staticArguments.slice(), _trace);
+      } finally {
+        const popIdx = root._inProgress.lastIndexOf(id);
+        if (popIdx >= 0) {
+          root._inProgress.splice(popIdx, 1);
+        }
       }
     }
+
+    // Delayed instantiation: build a Proxy backed by a GlobalIdleValue.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    type EventLike = (callback: (e: any) => void, thisArg?: unknown, disposables?: IDisposable[]) => IDisposable;
+    type EarlyListenerData = {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      listener: Parameters<EventLike>;
+      disposable?: IDisposable;
+    };
+    const earlyListeners = new Map<string, LinkedList<EarlyListenerData>>();
+    const _ctor = desc.ctor;
+    const _args = desc.staticArguments.slice();
+    // Capture references the executor needs.
+    // eslint-disable-next-line @typescript-eslint/no-this-alias
+    const self = this;
+    const idle = new GlobalIdleValue<T>(() => {
+      const root = self._root();
+      root._inProgress.push(id);
+      let result: T;
+      try {
+        result = self._createInstance<T>(_ctor, _args.slice(), _trace);
+      } finally {
+        const popIdx = root._inProgress.lastIndexOf(id);
+        if (popIdx >= 0) {
+          root._inProgress.splice(popIdx, 1);
+        }
+      }
+      // Replay parked event subscriptions against the real instance.
+      for (const [key, values] of earlyListeners) {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const candidate = (result as any)[key] as EventLike | undefined;
+        if (typeof candidate === 'function') {
+          for (const value of values) {
+            value.disposable = candidate.apply(result, value.listener);
+          }
+        }
+      }
+      earlyListeners.clear();
+      self._servicesToMaybeDispose.add(result);
+      return result;
+    });
+
+    return new Proxy(Object.create(null), {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      get(target: any, key: PropertyKey): unknown {
+        if (!idle.isInitialized) {
+          // Event-shape keys: park the subscription until the real instance
+          // materialises (e.g. via a non-event get).
+          if (
+            typeof key === 'string' &&
+            (key.startsWith('onDid') || key.startsWith('onWill'))
+          ) {
+            let list = earlyListeners.get(key);
+            if (!list) {
+              list = new LinkedList<EarlyListenerData>();
+              earlyListeners.set(key, list);
+            }
+            const event: EventLike = (callback, thisArg, disposables) => {
+              if (idle.isInitialized) {
+                // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                return (idle.value as any)[key](callback, thisArg, disposables);
+              }
+              const entry: EarlyListenerData = {
+                listener: [callback, thisArg, disposables],
+                disposable: undefined,
+              };
+              const rm = list!.push(entry);
+              return {
+                dispose() {
+                  rm();
+                  entry.disposable?.dispose();
+                },
+              };
+            };
+            return event;
+          }
+        }
+
+        // Method/value already memoised on the proxy target.
+        if (key in target) {
+          return target[key];
+        }
+
+        // Materialise + cache. Function values are bound to the real
+        // instance so `this` reads work.
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const obj = idle.value as any;
+        let prop = obj[key];
+        if (typeof prop !== 'function') {
+          return prop;
+        }
+        prop = prop.bind(obj);
+        target[key] = prop;
+        return prop;
+      },
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      set(_target: T, p: PropertyKey, value: any): boolean {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        (idle.value as any)[p] = value;
+        return true;
+      },
+      getPrototypeOf(_target: T): object {
+        return _ctor.prototype as object;
+      },
+    }) as T;
   }
 
   /**
@@ -565,26 +750,36 @@ export class InstantiationService implements IInstantiationService {
    * parent chain so a child can deposit a parent-owned service back into the
    * parent's cache. Mirrors krow `instantiationService.ts:220-228`.
    *
-   * Also stamps the local `_instances` + `_constructionOrder` so dispose()
-   * can walk teardown in reverse construction order (PLAN D8).
+   * Also stamps the local `_instances` + (eager path only) `_constructionOrder`
+   * so dispose() can walk teardown in reverse construction order (PLAN D8).
+   * Lazy (Proxy-wrapped) services are intentionally NOT added to
+   * `_constructionOrder` — disposing them would require reading a property
+   * of the Proxy, which would force materialisation. Lazy disposal is
+   * handled by `_servicesToMaybeDispose` once the Proxy materialises.
    */
-  private _setCreatedServiceInstance<T>(id: ServiceIdentifier<T>, instance: T): void {
+  private _setCreatedServiceInstance<T>(
+    id: ServiceIdentifier<T>,
+    instance: T,
+    lazy: boolean = false,
+  ): void {
     if (this.services.get(id) instanceof SyncDescriptor) {
       // Replace the descriptor in-place with the constructed instance so a
       // second lookup short-circuits via the `_instances` cache OR the
       // services map directly.
       this.services.set(id, instance);
       this._instances.set(id, instance);
-      this._constructionOrder.push(id);
+      if (!lazy) {
+        this._constructionOrder.push(id);
+      }
     } else if (this.services.has(id)) {
       // Pre-built instance shorthand — already cached locally.
       this._instances.set(id, instance);
       // Don't add to `_constructionOrder` again if it was already pushed.
-      if (!this._constructionOrder.includes(id)) {
+      if (!lazy && !this._constructionOrder.includes(id)) {
         this._constructionOrder.push(id);
       }
     } else if (this._parent) {
-      this._parent._setCreatedServiceInstance(id, instance);
+      this._parent._setCreatedServiceInstance(id, instance, lazy);
     } else {
       throw new Error(
         `illegal state - setting UNKNOWN service instance '${String(id)}'`,

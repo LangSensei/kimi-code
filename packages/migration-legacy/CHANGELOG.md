@@ -1,5 +1,12 @@
 # @moonshot-ai/migration-legacy
 
+## 0.1.10
+
+### Patch Changes
+
+- Updated dependencies [[`3a98713`](https://github.com/MoonshotAI/kimi-code/commit/3a987130500fe5b403b696850165735c7d0ee076), [`93eb70a`](https://github.com/MoonshotAI/kimi-code/commit/93eb70a727c9724e19a31b0d2fbebb78b7390c78), [`4f9977d`](https://github.com/MoonshotAI/kimi-code/commit/4f9977d4dcd2df14e6a310396c37af170b2eac50)]:
+  - @moonshot-ai/agent-core@0.10.0
+
 ## 0.1.9
 
 ### Patch Changes

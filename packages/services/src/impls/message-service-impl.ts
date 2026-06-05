@@ -263,7 +263,7 @@ export function toProtocolMessage(
 }
 
 export class MessageServiceImpl extends Disposable implements IMessageService {
-  constructor(private readonly bridge: IHarnessBridge) {
+  constructor(@IHarnessBridge private readonly bridge: IHarnessBridge) {
     super();
   }
 

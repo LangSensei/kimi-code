@@ -106,10 +106,16 @@ export class HarnessBridge extends Disposable implements IHarnessBridge {
   private readonly _ready: Promise<void>;
 
   constructor(
-    eventBus: IEventBus,
-    approvalBroker: IApprovalBroker,
-    questionBroker: IQuestionBroker,
-    options: HarnessBridgeOptions = {},
+    // P2.5: VSCode-style static-first / services-last ctor. `options`
+    // moves to the prefix because it's a config bag, not a DI dep.
+    // The brokers + event bus are auto-injected by the container; the
+    // caller (daemon start.ts) passes `options` (or `{}`). The inline
+    // default is dropped because TS forbids a required param after an
+    // optional one — call sites already pass an explicit object.
+    options: HarnessBridgeOptions,
+    @IEventBus eventBus: IEventBus,
+    @IApprovalBroker approvalBroker: IApprovalBroker,
+    @IQuestionBroker questionBroker: IQuestionBroker,
   ) {
     super();
 

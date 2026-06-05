@@ -154,8 +154,8 @@ export class PromptServiceImpl
   private readonly _active = new Map<string, PromptState>();
 
   constructor(
-    private readonly bridge: IHarnessBridge,
-    private readonly eventBus: IEventBus,
+    @IHarnessBridge private readonly bridge: IHarnessBridge,
+    @IEventBus private readonly eventBus: IEventBus,
   ) {
     super();
   }

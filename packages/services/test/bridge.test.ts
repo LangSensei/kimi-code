@@ -164,9 +164,7 @@ describe('BridgeClientAPI (W3.2)', () => {
 describe('HarnessBridge direct construction (W3.2)', () => {
   it('constructs, exposes a callable rpc proxy, and ready() resolves', async () => {
     const { eventBus, approvalBroker, questionBroker } = makeBrokers();
-    const bridge = new HarnessBridge(eventBus, approvalBroker, questionBroker, {
-      homeDir: tmpHome,
-    });
+    const bridge = new HarnessBridge({ homeDir: tmpHome }, eventBus, approvalBroker, questionBroker);
     try {
       // ready() resolves once the SDK side of the RPC pair has bound.
       await expect(bridge.ready()).resolves.toBeUndefined();
@@ -178,9 +176,7 @@ describe('HarnessBridge direct construction (W3.2)', () => {
 
   it('rpc round-trip through createRPC reaches KimiCore (getCoreInfo smoke)', async () => {
     const { eventBus, approvalBroker, questionBroker } = makeBrokers();
-    const bridge = new HarnessBridge(eventBus, approvalBroker, questionBroker, {
-      homeDir: tmpHome,
-    });
+    const bridge = new HarnessBridge({ homeDir: tmpHome }, eventBus, approvalBroker, questionBroker);
     try {
       await bridge.ready();
       // getCoreInfo is a pure read on KimiCore (no session/plugin state). It
@@ -196,9 +192,7 @@ describe('HarnessBridge direct construction (W3.2)', () => {
 
   it('dispose is idempotent and short-circuits subsequent rpc calls', async () => {
     const { eventBus, approvalBroker, questionBroker } = makeBrokers();
-    const bridge = new HarnessBridge(eventBus, approvalBroker, questionBroker, {
-      homeDir: tmpHome,
-    });
+    const bridge = new HarnessBridge({ homeDir: tmpHome }, eventBus, approvalBroker, questionBroker);
     await bridge.ready();
     bridge.dispose();
     bridge.dispose(); // second call must be a no-op

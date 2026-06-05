@@ -341,54 +341,47 @@ export async function startDaemon(opts: DaemonStartOptions): Promise<RunningDaem
       services.set(IWSGateway, wsGateway);
       a.get(IWSGateway);
 
-      // Now construct HarnessBridge via createInstance with explicit ctor-arg
-      // passthrough (W3 pattern at bridge.test.ts:236-244 — the descriptor in
-      // defaultServicesModule has no staticArguments). Place the constructed
-      // instance into the collection so a.get(IHarnessBridge) returns it
-      // (and records it as the last-constructed service).
-      const built = ix.createInstance(
-        HarnessBridge,
-        a.get(IEventBus),
-        a.get(IApprovalBroker),
-        a.get(IQuestionBroker),
-        opts.bridgeOptions ?? {},
-      );
+      // P2.5: HarnessBridge ctor migrated to VSCode-style
+      // (options, @IEventBus, @IApprovalBroker, @IQuestionBroker).
+      // createInstance now only supplies the static options prefix; the
+      // 3 service deps auto-inject. The descriptor in
+      // `defaultServicesModule()` has no staticArguments so direct
+      // `a.get(IHarnessBridge)` against it would still fail — we keep
+      // `services.set(IHarnessBridge, built)` so consumer call sites
+      // resolve through the same singleton.
+      const built = ix.createInstance(HarnessBridge, opts.bridgeOptions ?? {});
       services.set(IHarnessBridge, built);
       // Touch IHarnessBridge so it's recorded for reverse-teardown.
       a.get(IHarnessBridge);
 
       // W6.2 / Chain 2 — ISessionService. Same wiring pattern as HarnessBridge:
-      // SessionServiceImpl's ctor takes IHarnessBridge but the descriptor in
-      // defaultServicesModule() lacks staticArguments + W2 has no ctor-arg DI.
-      // We createInstance + services.set + a.get to lock construction order:
-      // [..., IHarnessBridge, ISessionService]. Reverse-dispose then runs
-      // ISessionService BEFORE IHarnessBridge — the service's dispose can't
-      // accidentally call back into a torn-down bridge.
-      const sessionService = ix.createInstance(SessionServiceImpl, a.get(IHarnessBridge));
+      // W6.2 / Chain 2 / P2.5 — ISessionService. @IHarnessBridge is now
+      // auto-injected; createInstance call shrinks to a single arg.
+      // construction-order trick: [..., IHarnessBridge, ISessionService].
+      // Reverse-dispose then runs ISessionService BEFORE IHarnessBridge —
+      // the service's dispose can't accidentally call back into a
+      // torn-down bridge.
+      const sessionService = ix.createInstance(SessionServiceImpl);
       services.set(ISessionService, sessionService);
       a.get(ISessionService);
 
-      // W7.1 / Chain 3 — IMessageService. Same wiring pattern; insert AFTER
+      // W7.1 / Chain 3 / P2.5 — IMessageService. Same wiring pattern; insert AFTER
       // ISessionService so reverse-dispose order is
       // [..., IMessageService, ISessionService, IHarnessBridge, ...].
       // Both services depend on a live bridge during their dispose; bridge
       // disposes LAST among them.
-      const messageService = ix.createInstance(MessageServiceImpl, a.get(IHarnessBridge));
+      const messageService = ix.createInstance(MessageServiceImpl);
       services.set(IMessageService, messageService);
       a.get(IMessageService);
 
-      // W7.2 / Chain 4 — IPromptService. Ctor takes IHarnessBridge + IEventBus
+      // W7.2 / Chain 4 / P2.5 — IPromptService. Ctor takes IHarnessBridge + IEventBus
       // (the impl uses the bus both to publish synthetic prompt.completed /
       // prompt.aborted events AND to register itself as a lifecycle observer
       // so it sees turn.started/turn.ended). Construction order:
       // [..., IMessageService, IPromptService] — reverse dispose runs
       // IPromptService FIRST among the daemon-services, then IMessageService,
       // then ISessionService, then IHarnessBridge.
-      const promptService = ix.createInstance(
-        PromptServiceImpl,
-        a.get(IHarnessBridge),
-        a.get(IEventBus),
-      );
+      const promptService = ix.createInstance(PromptServiceImpl);
       services.set(IPromptService, promptService);
       a.get(IPromptService);
       // Register the service as a lifecycle observer on the bus. The detach
@@ -408,21 +401,21 @@ export async function startDaemon(opts: DaemonStartOptions): Promise<RunningDaem
         currentSeq: (sid) => (eventBus as DaemonEventBus).currentSeq(sid),
       });
 
-      // W9.1 / Chain 7 — IToolService + IMcpService. Both depend only on the
+      // W9.1 / Chain 7 / P2.5 — IToolService + IMcpService. Both depend only on the
       // bridge. Construction order: [..., IPromptService, IToolService,
       // IMcpService]. Reverse dispose runs IMcpService FIRST among the new
       // services, then IToolService, then IPromptService — all BEFORE the
       // bridge.
-      const toolService = ix.createInstance(ToolServiceImpl, a.get(IHarnessBridge));
+      const toolService = ix.createInstance(ToolServiceImpl);
       services.set(IToolService, toolService);
       a.get(IToolService);
-      const mcpService = ix.createInstance(McpServiceImpl, a.get(IHarnessBridge));
+      const mcpService = ix.createInstance(McpServiceImpl);
       services.set(IMcpService, mcpService);
       a.get(IMcpService);
 
-      // W9.2 / Chain 8 — ITaskService. Same wiring pattern; appended LAST
+      // W9.2 / Chain 8 / P2.5 — ITaskService. Same wiring pattern; appended LAST
       // so reverse-dispose closes it first among the W9 additions.
-      const taskService = ix.createInstance(TaskServiceImpl, a.get(IHarnessBridge));
+      const taskService = ix.createInstance(TaskServiceImpl);
       services.set(ITaskService, taskService);
       a.get(ITaskService);
 

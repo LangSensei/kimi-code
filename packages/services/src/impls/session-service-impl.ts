@@ -141,7 +141,7 @@ export function toProtocolSession(
 }
 
 export class SessionServiceImpl extends Disposable implements ISessionService {
-  constructor(private readonly bridge: IHarnessBridge) {
+  constructor(@IHarnessBridge private readonly bridge: IHarnessBridge) {
     super();
   }
 

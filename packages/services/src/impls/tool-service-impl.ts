@@ -31,7 +31,7 @@ import { toProtocolTool, type AgentCoreToolInfoLike } from '../adapter/tool-adap
 const MAIN_AGENT_ID = 'main';
 
 export class ToolServiceImpl extends Disposable implements IToolService {
-  constructor(private readonly bridge: IHarnessBridge) {
+  constructor(@IHarnessBridge private readonly bridge: IHarnessBridge) {
     super();
   }
 

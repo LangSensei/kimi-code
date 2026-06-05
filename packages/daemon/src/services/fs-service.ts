@@ -242,7 +242,7 @@ export class FsServiceImpl extends Disposable implements IFsService {
    */
   protected gitignoreCache = new Map<string, Ignore>();
 
-  constructor(protected readonly sessions: ISessionService) {
+  constructor(@ISessionService protected readonly sessions: ISessionService) {
     super();
   }
 

@@ -148,8 +148,8 @@ export class FsSearchServiceImpl
   protected rgMissingWarned = false;
 
   constructor(
-    protected readonly sessions: ISessionService,
-    protected readonly logger: ILogger,
+    @ISessionService protected readonly sessions: ISessionService,
+    @ILogger protected readonly logger: ILogger,
   ) {
     super();
   }

@@ -426,37 +426,30 @@ export async function startDaemon(opts: DaemonStartOptions): Promise<RunningDaem
       services.set(ITaskService, taskService);
       a.get(ITaskService);
 
-      // W10 / Chains 9 + 10 — IFsService. DAEMON-OWN service (not bridged
+      // W10 / Chains 9 + 10 / P2.4 — IFsService. DAEMON-OWN service (not bridged
       // via IHarnessBridge — fs operates on `session.metadata.cwd`
       // directly). Depends only on ISessionService for the cwd lookup.
       // Construction order: [..., ITaskService, IFsService]. Reverse
       // dispose runs IFsService FIRST (clears its .gitignore matcher
       // cache) so the session service is still live during its dispose.
-      const fsService = ix.createInstance(FsServiceImpl, a.get(ISessionService));
+      const fsService = ix.createInstance(FsServiceImpl);
       services.set(IFsService, fsService);
       a.get(IFsService);
 
-      // W11 / Chain 11 — IFsSearchService. DAEMON-OWN like IFsService.
+      // W11 / Chain 11 / P2.4 — IFsSearchService. DAEMON-OWN like IFsService.
       // Depends on ISessionService (for cwd) + ILogger (for the
       // one-shot "rg missing" warning). Inserted AFTER IFsService so
       // reverse-dispose runs IFsSearchService FIRST among the W11
       // additions, then IFsService, then ISessionService.
-      const fsSearchService = ix.createInstance(
-        FsSearchServiceImpl,
-        a.get(ISessionService),
-        a.get(ILogger),
-      );
+      const fsSearchService = ix.createInstance(FsSearchServiceImpl);
       services.set(IFsSearchService, fsSearchService);
       a.get(IFsSearchService);
 
-      // W11 / Chain 12 — IFsGitService. DAEMON-OWN like IFsService.
+      // W11 / Chain 12 / P2.4 — IFsGitService. DAEMON-OWN like IFsService.
       // Depends only on ISessionService (for cwd). Inserted AFTER
       // IFsSearchService so reverse-dispose runs IFsGitService FIRST
       // among the W11 additions.
-      const fsGitService = ix.createInstance(
-        FsGitServiceImpl,
-        a.get(ISessionService),
-      );
+      const fsGitService = ix.createInstance(FsGitServiceImpl);
       services.set(IFsGitService, fsGitService);
       a.get(IFsGitService);
 

@@ -88,7 +88,7 @@ export const IFsGitService = createDecorator<IFsGitService>('IFsGitService');
 // ---------------------------------------------------------------------------
 
 export class FsGitServiceImpl extends Disposable implements IFsGitService {
-  constructor(protected readonly sessions: ISessionService) {
+  constructor(@ISessionService protected readonly sessions: ISessionService) {
     super();
   }
 

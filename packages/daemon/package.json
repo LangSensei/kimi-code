@@ -33,6 +33,7 @@
     "clean": "rm -rf dist"
   },
   "dependencies": {
+    "@fastify/multipart": "^10.0.0",
     "@moonshot-ai/agent-core": "workspace:^",
     "@moonshot-ai/protocol": "workspace:^",
     "@moonshot-ai/services": "workspace:^",

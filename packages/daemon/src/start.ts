@@ -35,6 +35,7 @@ import { acquireLock, DaemonLockedError } from './lock.js';
 import { createDaemonLogger, type DaemonLogLevel, type DaemonLogger } from './logger.js';
 import { resolveRequestId } from './request-id.js';
 import { registerFsRoutes } from './routes/fs.js';
+import { registerFilesRoutes } from './routes/files.js';
 import { registerMessagesRoutes } from './routes/messages.js';
 import { registerMetaRoute } from './routes/meta.js';
 import { registerPromptsRoutes } from './routes/prompts.js';
@@ -62,6 +63,7 @@ import {
   createConnectionLookup,
 } from './services/fs-watcher.js';
 import { FsPathEscapesError, resolveSafePath } from './services/fs-path-safety.js';
+import { FileStoreImpl, IFileStore } from './services/file-store.js';
 import { ILogger, PinoLogger } from './services/logger.js';
 import { DaemonQuestionBroker } from './services/question-broker.js';
 import { FastifyRestGateway, IRestGateway } from './services/rest-gateway.js';
@@ -242,6 +244,15 @@ export async function startDaemon(opts: DaemonStartOptions): Promise<RunningDaem
   // `resolveSafePath(cwd, input)` before any Node fs syscall.
   registerFsRoutes(
     app as unknown as Parameters<typeof registerFsRoutes>[0],
+    ix,
+  );
+
+  // W12.2 / Chain 15 — register `/v1/files*` routes (upload / download /
+  // delete). Registers `@fastify/multipart` lazily on the captured
+  // Fastify instance. Anti-corruption invariant: handlers resolve
+  // `IFileStore` via the DI accessor; no SDK imports.
+  registerFilesRoutes(
+    app as unknown as Parameters<typeof registerFilesRoutes>[0],
     ix,
   );
 
@@ -524,6 +535,26 @@ export async function startDaemon(opts: DaemonStartOptions): Promise<RunningDaem
         },
       };
       wsGw.setFsWatchHandler(fsWatchHandler);
+
+      // W12.2 / Chain 15 — IFileStore. DAEMON-OWN like IFsWatcher.
+      // Persists uploads under `<homeDir>/.kimi/files/` with a JSON
+      // index. Depends only on ILogger. Inserted AFTER IFsWatcher so
+      // reverse-dispose runs IFileStore FIRST among the W12 additions
+      // (drops the index cache + idle file handles).
+      //
+      // `homeDir` resolution: prefer `bridgeOptions.homeDir` if the
+      // caller set one (tests do this to isolate the store under a
+      // tmpdir); fall back to `~/.kimi`. The bridge also lives under
+      // the same root so they co-exist (`<homeDir>/files/` vs.
+      // `<homeDir>/<other bridge subdirs>`).
+      const fileStoreHomeDir = opts.bridgeOptions?.homeDir;
+      const fileStore = ix.createInstance(
+        FileStoreImpl,
+        a.get(ILogger),
+        fileStoreHomeDir !== undefined ? { homeDir: fileStoreHomeDir } : {},
+      );
+      services.set(IFileStore, fileStore);
+      a.get(IFileStore);
 
       return built;
     });

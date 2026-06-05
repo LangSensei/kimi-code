@@ -103,7 +103,7 @@ interface FsRouteHost {
         raw: { on(event: string, cb: () => void): unknown };
       },
       reply: FsDownloadReply,
-    ) => Promise<void> | void,
+    ) => Promise<unknown> | unknown,
   ): unknown;
 }
 

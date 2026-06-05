@@ -1,6 +1,7 @@
 import {
   InstantiationService,
   ServiceCollection,
+  SyncDescriptor,
 } from '@moonshot-ai/agent-core';
 import {
   HarnessBridge,
@@ -281,10 +282,16 @@ export async function startDaemon(opts: DaemonStartOptions): Promise<RunningDaem
       // Build broker stubs against the resolved ILogger and register them.
       const log = a.get(ILogger);
 
-      // W5.1: register IConnectionRegistry BEFORE event bus / brokers so the
+      // W5.1 / P2.1: register IConnectionRegistry BEFORE event bus / brokers so the
       // reverse-dispose chain tears down WS connections (via IWSGateway, which
       // is constructed LATE → disposes EARLY) before brokers can emit on them.
-      services.set(IConnectionRegistry, new ConnectionRegistry());
+      //
+      // P2.1 migration: switch from `services.set(I, new C())` to a descriptor
+      // so the container drives construction through `_createAndCacheServiceInstance`
+      // and the @IFoo auto-injection path (ConnectionRegistry has 0 service deps,
+      // so the auto-inject step is a no-op — this is the smoke-test commit per
+      // Phase 1 handoff #1).
+      services.set(IConnectionRegistry, new SyncDescriptor(ConnectionRegistry));
       // Touch BEFORE SessionClients to lock construction order:
       // [..., IConnectionRegistry, ISessionClientsService, IEventBus, ...]
       a.get(IConnectionRegistry);

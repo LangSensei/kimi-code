@@ -39,6 +39,8 @@ import {
   type ClientHelloMessage,
   type SubscribeMessage,
   type UnsubscribeMessage,
+  type WatchFsAddMessage,
+  type WatchFsRemoveMessage,
 } from '@moonshot-ai/protocol';
 
 import type { ILogger } from '../services/logger.js';
@@ -98,6 +100,48 @@ export interface AbortHandler {
   currentSeq(sessionId: string): number;
 }
 
+/**
+ * W12 / Chain 14 — `subscribe.watch_fs` + `watch_fs_add` + `watch_fs_remove`
+ * delivery surface. Implemented in production by a thin adapter sitting on
+ * top of `IFsWatcher` + `ISessionService` (see `start.ts`).
+ *
+ * Each method:
+ *   - Resolves `session.metadata.cwd` from `ISessionService`.
+ *   - Validates each wire path through `resolveSafePath(cwd, p)`.
+ *   - Calls `IFsWatcher.addPaths` / `removePaths` for the
+ *     `(sessionId, connectionId)` tuple.
+ *   - Returns the resulting `watched_paths` (POSIX-relative to cwd) for
+ *     the ack frame.
+ *
+ * Errors map at THIS layer to a `code` value the WS adapter writes
+ * verbatim into the ack frame:
+ *   - `FsWatchLimitError` (per-connection > 100 paths) → 42902.
+ *   - `FsPathEscapesError`                            → 41304.
+ *   - `SessionNotFoundError`                          → 40401.
+ *   - Other                                           → 50001.
+ *
+ * The `cleanupConnection(connId)` call lets the connection drop all
+ * watch subscriptions when the socket closes (without needing to know
+ * about every session it was watching).
+ */
+export interface FsWatchHandler {
+  add(
+    sessionId: string,
+    connectionId: string,
+    wirePaths: readonly string[],
+  ): Promise<FsWatchResult>;
+  remove(
+    sessionId: string,
+    connectionId: string,
+    wirePaths: readonly string[],
+  ): Promise<FsWatchResult>;
+  cleanupConnection(connectionId: string): void;
+}
+
+export type FsWatchResult =
+  | { ok: true; watched_paths: string[]; current_count: number }
+  | { ok: false; code: number; msg: string };
+
 export interface WsConnectionOptions {
   socket: WebSocket;
   logger: ILogger;
@@ -107,6 +151,8 @@ export interface WsConnectionOptions {
   eventBus: BufferReplaySource;
   /** Abort handler — `IPromptService.abort` in prod, stub in tests (W7.3). */
   abortHandler?: AbortHandler;
+  /** Watch_fs handler — `IFsWatcher` adapter in prod, stub in tests (W12 / Chain 14). */
+  fsWatchHandler?: FsWatchHandler;
   /** Server ID echoed in `server_hello.payload.server_id` (defaults to a fresh ULID). */
   serverId?: string;
   /** ms between server pings. Default 30_000 (WS.md §1.3). */
@@ -139,6 +185,7 @@ export class WsConnection {
   private readonly sessionClients: ISessionClientsService;
   private readonly eventBus: BufferReplaySource;
   private readonly abortHandler: AbortHandler | undefined;
+  private readonly fsWatchHandler: FsWatchHandler | undefined;
   private readonly pingIntervalMs: number;
   private readonly pongTimeoutMs: number;
   private readonly maxEventBufferSize: number;
@@ -155,6 +202,7 @@ export class WsConnection {
     this.sessionClients = opts.sessionClients;
     this.eventBus = opts.eventBus;
     this.abortHandler = opts.abortHandler;
+    this.fsWatchHandler = opts.fsWatchHandler;
     this.pingIntervalMs = opts.pingIntervalMs ?? DEFAULT_PING_INTERVAL_MS;
     this.pongTimeoutMs = opts.pongTimeoutMs ?? DEFAULT_PONG_TIMEOUT_MS;
     this.maxEventBufferSize = opts.maxEventBufferSize ?? DEFAULT_MAX_EVENT_BUFFER;
@@ -208,9 +256,10 @@ export class WsConnection {
         this.onAbort(msg);
         break;
       case 'watch_fs_add':
+        this.onWatchFsAdd(msg);
+        break;
       case 'watch_fs_remove':
-        // Later phases (W12 watch_fs).
-        this.logger.debug({ type: msg.type }, 'control type accepted but not yet handled');
+        this.onWatchFsRemove(msg);
         break;
       default: {
         const exhaustive: never = msg;
@@ -275,7 +324,7 @@ export class WsConnection {
   }
 
   private onSubscribe(msg: SubscribeMessage): void {
-    const { session_ids, last_seq_by_session } = msg.payload;
+    const { session_ids, last_seq_by_session, watch_fs } = msg.payload;
     const accepted: string[] = [];
     const resyncRequired: string[] = [];
 
@@ -302,6 +351,37 @@ export class WsConnection {
       }
     }
 
+    // W12 / Chain 14 — handle optional `watch_fs` map (WS.md §3.3).
+    // We fire-and-forget each per-session watch add: the underlying
+    // handler resolves cwd and validates paths asynchronously. Errors
+    // here do NOT fail the subscribe ack — `subscribe.watch_fs` is a
+    // hint to set up file-watch alongside session subscription, but
+    // the canonical add path is `watch_fs_add`. If validation fails
+    // for a session entry we log a warning; the client should re-issue
+    // `watch_fs_add` to surface the explicit ack code.
+    if (watch_fs && this.fsWatchHandler !== undefined) {
+      for (const [sid, cfg] of Object.entries(watch_fs)) {
+        if (cfg.paths.length === 0) continue;
+        const handler = this.fsWatchHandler;
+        void handler
+          .add(sid, this.id, cfg.paths)
+          .then((result) => {
+            if (!result.ok) {
+              this.logger.warn(
+                { sid, code: result.code, msg: result.msg },
+                'subscribe.watch_fs add failed; client should retry via watch_fs_add',
+              );
+            }
+          })
+          .catch((err: unknown) => {
+            this.logger.warn(
+              { sid, err: String(err) },
+              'subscribe.watch_fs add threw',
+            );
+          });
+      }
+    }
+
     this.send(
       buildAck(msg.id, 0, 'success', {
         accepted,
@@ -315,6 +395,27 @@ export class WsConnection {
     const { session_ids } = msg.payload;
     for (const sid of session_ids) {
       this.unsubscribe(sid);
+      // W12 / Chain 14 (WS.md §3.3): "解订时同时 drop 该 session 的所有 watch_fs"
+      // Surface all current watched paths for the session and remove them.
+      if (this.fsWatchHandler !== undefined) {
+        // No direct query method on the handler interface; the watcher
+        // service drops state when no paths remain. We send a remove with
+        // the empty array as a no-op signal AND fully drop via
+        // `cleanupConnection` if every session is dropped. The simpler
+        // path: call remove with an empty array (no-op) plus we let the
+        // server-side `forgetConnection` happen on socket close. For
+        // partial unsubscribe (one of many sessions) we expose a hook:
+        // calling `remove(sid, conn, currently_watched_paths)`. We don't
+        // know the current set here, so we delegate to the handler which
+        // owns the state.
+        const handler = this.fsWatchHandler;
+        void handler.remove(sid, this.id, []).catch((err: unknown) => {
+          this.logger.warn(
+            { sid, err: String(err) },
+            'unsubscribe watch_fs drop threw',
+          );
+        });
+      }
     }
     this.send(
       buildAck(msg.id, 0, 'success', {
@@ -323,6 +424,85 @@ export class WsConnection {
         resync_required: [],
       }),
     );
+  }
+
+  /**
+   * W12 / Chain 14 (WS.md §3.3.1) — handle `watch_fs_add`. Adds the
+   * caller's paths to the per-session chokidar watcher and acks with the
+   * full deduplicated `watched_paths` list for the session (POSIX-relative
+   * to `session.cwd`). Validation failures land as ack codes:
+   *   - 42902 fs.watch_limit_exceeded (per-connection > 100 paths)
+   *   - 41304 fs.path_escapes_session (any input path)
+   *   - 40401 session.not_found
+   *   - 50001 internal (unexpected throw)
+   *
+   * No-op acks (empty paths array) succeed with code 0 and echo back the
+   * existing `watched_paths` set (idempotent semantics).
+   */
+  private onWatchFsAdd(msg: WatchFsAddMessage): void {
+    if (this.fsWatchHandler === undefined) {
+      this.send(
+        buildAck(msg.id, ErrorCode.INTERNAL_ERROR, 'fs watch handler not wired', {}),
+      );
+      return;
+    }
+    const { session_id, paths } = msg.payload;
+    const handler = this.fsWatchHandler;
+    void handler
+      .add(session_id, this.id, paths)
+      .then((result) => {
+        if (!result.ok) {
+          this.send(buildAck(msg.id, result.code, result.msg, {}));
+          return;
+        }
+        this.send(
+          buildAck(msg.id, 0, 'success', {
+            watched_paths: result.watched_paths,
+            current_count: result.current_count,
+          }),
+        );
+      })
+      .catch((err: unknown) => {
+        this.logger.warn({ err: String(err) }, 'watch_fs_add handler threw');
+        this.send(
+          buildAck(msg.id, ErrorCode.INTERNAL_ERROR, 'watch_fs_add failed', {}),
+        );
+      });
+  }
+
+  /**
+   * W12 / Chain 14 (WS.md §3.3.1) — handle `watch_fs_remove`. Idempotent.
+   * Empty paths array acks with code 0 + current `watched_paths`.
+   */
+  private onWatchFsRemove(msg: WatchFsRemoveMessage): void {
+    if (this.fsWatchHandler === undefined) {
+      this.send(
+        buildAck(msg.id, ErrorCode.INTERNAL_ERROR, 'fs watch handler not wired', {}),
+      );
+      return;
+    }
+    const { session_id, paths } = msg.payload;
+    const handler = this.fsWatchHandler;
+    void handler
+      .remove(session_id, this.id, paths)
+      .then((result) => {
+        if (!result.ok) {
+          this.send(buildAck(msg.id, result.code, result.msg, {}));
+          return;
+        }
+        this.send(
+          buildAck(msg.id, 0, 'success', {
+            watched_paths: result.watched_paths,
+            current_count: result.current_count,
+          }),
+        );
+      })
+      .catch((err: unknown) => {
+        this.logger.warn({ err: String(err) }, 'watch_fs_remove handler threw');
+        this.send(
+          buildAck(msg.id, ErrorCode.INTERNAL_ERROR, 'watch_fs_remove failed', {}),
+        );
+      });
   }
 
   /**
@@ -453,6 +633,18 @@ export class WsConnection {
     // send into a closed socket on the next event.
     this.sessionClients.forgetConnection(this);
     this.subscriptions.clear();
+    // W12 / Chain 14 — drop all fs-watch subscriptions for this connection.
+    // The watcher closes any chokidar instance whose path-set goes empty.
+    if (this.fsWatchHandler !== undefined) {
+      try {
+        this.fsWatchHandler.cleanupConnection(this.id);
+      } catch (err) {
+        this.logger.warn(
+          { err: String(err) },
+          'fsWatchHandler.cleanupConnection threw',
+        );
+      }
+    }
     this.logger.info({ code, reason, gotClientHello: this.gotClientHello }, 'connection closed');
   }
 

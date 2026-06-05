@@ -44,7 +44,7 @@ import type { DaemonEventBus } from './event-bus.js';
 import type { ILogger } from './logger.js';
 import type { IRestGateway } from './rest-gateway.js';
 import type { ISessionClientsService } from './session-clients.js';
-import { WsConnection, type AbortHandler } from '../ws/connection.js';
+import { WsConnection, type AbortHandler, type FsWatchHandler } from '../ws/connection.js';
 
 /** WS endpoint path. WS.md §1.1. */
 export const WS_PATH = '/v1/ws';
@@ -58,6 +58,14 @@ export interface IWSGateway {
    * connections (they captured their handler at construction).
    */
   setAbortHandler(handler: AbortHandler): void;
+  /**
+   * W12 / Chain 14: attach an fs-watch handler so future WS connections
+   * can dispatch `subscribe.watch_fs` / `watch_fs_add` / `watch_fs_remove`
+   * through it. Like `setAbortHandler`, only affects connections opened
+   * AFTER the call; in production we wire it once at startup before the
+   * REST listener accepts traffic, so this is a non-issue.
+   */
+  setFsWatchHandler(handler: FsWatchHandler): void;
 }
 
 // eslint-disable-next-line @typescript-eslint/no-redeclare
@@ -80,6 +88,7 @@ export class WSGateway extends Disposable implements IWSGateway {
   private readonly upgradeListener: (req: IncomingMessage, sock: Socket, head: Buffer) => void;
   private readonly server: HttpServer;
   private abortHandler: AbortHandler | undefined;
+  private fsWatchHandler: FsWatchHandler | undefined;
   private detached = false;
 
   constructor(
@@ -102,6 +111,10 @@ export class WSGateway extends Disposable implements IWSGateway {
     this.abortHandler = handler;
   }
 
+  setFsWatchHandler(handler: FsWatchHandler): void {
+    this.fsWatchHandler = handler;
+  }
+
   private onUpgrade(req: IncomingMessage, socket: Socket, head: Buffer): void {
     // Restrict to `/v1/ws` (with optional query string per WS.md §1.1).
     const url = req.url ?? '';
@@ -121,6 +134,7 @@ export class WSGateway extends Disposable implements IWSGateway {
       sessionClients: this.sessionClients,
       eventBus: this.eventBus,
       ...(this.abortHandler !== undefined ? { abortHandler: this.abortHandler } : {}),
+      ...(this.fsWatchHandler !== undefined ? { fsWatchHandler: this.fsWatchHandler } : {}),
       ...(this.options.pingIntervalMs !== undefined
         ? { pingIntervalMs: this.options.pingIntervalMs }
         : {}),

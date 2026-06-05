@@ -218,3 +218,91 @@ export const fsGitStatusEntrySchema = z.object({
   rename_from: z.string().optional(),
 });
 export type FsGitStatusEntry = z.infer<typeof fsGitStatusEntrySchema>;
+
+// --- 9.x FsChangeEntry / FsChangeEvent (W12 / Chain 14) --------------------
+
+/**
+ * `FsChangeKind` — kind of filesystem entity the change applies to. Mirrors
+ * WS.md §4.9 (`'file' | 'directory' | 'symlink'`). Same value-space as
+ * `FsKind` above; we re-derive rather than re-export so the change wire
+ * shape stays self-contained — if WS.md ever splits the change-entity
+ * vocabulary from the listing vocabulary we can evolve them independently.
+ */
+export const fsChangeKindSchema = z.enum(['file', 'directory', 'symlink']);
+export type FsChangeKind = z.infer<typeof fsChangeKindSchema>;
+
+/**
+ * `FsChangeAction` — what happened to the entry. WS.md §4.9 specifies
+ * `'created' | 'modified' | 'deleted'` (NOT chokidar's raw event names
+ * `'add' | 'change' | 'unlink' | 'addDir' | 'unlinkDir'`). The daemon-side
+ * fs-watcher collapses chokidar's 5-event vocabulary into this 3-action
+ * wire shape:
+ *
+ *   chokidar `add` / `addDir`             → `'created'`
+ *   chokidar `change`                     → `'modified'`
+ *   chokidar `unlink` / `unlinkDir`       → `'deleted'`
+ *
+ * Directory kind is preserved on the entry separately via `kind`.
+ */
+export const fsChangeActionSchema = z.enum(['created', 'modified', 'deleted']);
+export type FsChangeAction = z.infer<typeof fsChangeActionSchema>;
+
+/**
+ * `FsChangeEntry` — single change inside an `event.fs.changed` payload
+ * (WS.md §4.9). Multiple entries are coalesced into one event over a
+ * 200ms window (`coalesced_window_ms` on the event payload).
+ *
+ * `path` is POSIX-style, anchored at `session.metadata.cwd` — same
+ * convention as the rest of the fs surface (REST.md §3.9 line 451).
+ *
+ * `size_delta` is set on `change` events to a `file` for which we observed
+ * a size delta; optional because chokidar doesn't always re-stat on every
+ * event and we don't want to block the debouncer on per-event stats.
+ *
+ * `etag` mirrors `FsEntry.etag` (sha1 of `mtime + size + inode`) — set
+ * when the change is a `modified` / `created` `file` AND a fast stat was
+ * cheap. Optional for the same reason as `size_delta`.
+ */
+export const fsChangeEntrySchema = z.object({
+  /** POSIX-style path, relative to `session.metadata.cwd`. */
+  path: z.string(),
+  change: fsChangeActionSchema,
+  kind: fsChangeKindSchema,
+  /** `new_size - old_size` for files; optional (best-effort). */
+  size_delta: z.number().int().optional(),
+  /** Fresh etag for files; optional (best-effort, see FsEntry.etag). */
+  etag: z.string().optional(),
+});
+export type FsChangeEntry = z.infer<typeof fsChangeEntrySchema>;
+
+/**
+ * `FsChangeEvent` — payload of the `event.fs.changed` WS frame (WS.md §4.9).
+ *
+ * Wire shape:
+ *
+ *   {
+ *     changes: FsChangeEntry[],     // empty when truncated=true
+ *     coalesced_window_ms: 200,
+ *     truncated?: boolean,           // true when > 500 changes in one window
+ *     count?: number                 // total raw change count when truncated
+ *   }
+ *
+ * **Truncation contract** (WS.md §4.9 + ROADMAP Chain 14 AC #2): when the
+ * daemon collects more than 500 raw chokidar events inside the 200ms
+ * coalesce window (e.g. `git checkout` swapping a branch), it stops
+ * accumulating per-entry detail and instead emits a single event with
+ * `truncated: true` and `count: <raw event count>`. The client is expected
+ * to throw away its in-memory fs tree state and re-`:list` to resync —
+ * the daemon does NOT chase up with a fix-up event.
+ *
+ * `coalesced_window_ms` is always echoed (= 200) so client can adapt UI
+ * batching; if the daemon ever tunes the window per-session it surfaces
+ * here.
+ */
+export const fsChangeEventSchema = z.object({
+  changes: z.array(fsChangeEntrySchema),
+  coalesced_window_ms: z.number().int().positive(),
+  truncated: z.boolean().optional(),
+  count: z.number().int().nonnegative().optional(),
+});
+export type FsChangeEvent = z.infer<typeof fsChangeEventSchema>;

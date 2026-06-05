@@ -12,18 +12,18 @@
  * array. Touch each service in CONSTRUCTION order (matches `start.ts`), then
  * call `ix.dispose()`. Assert the recorded array is REVERSE of construction.
  *
- * Construction order under W11 (Chains 11 + 12 + 13):
+ * Construction order under W12 (Chain 14 adds IFsWatcher):
  *   ILogger → IRestGateway → IConnectionRegistry → ISessionClientsService →
  *   IEventBus → IApprovalBroker → IQuestionBroker → IWSGateway →
  *   IHarnessBridge → ISessionService → IMessageService → IPromptService →
  *   IToolService → IMcpService → ITaskService → IFsService →
- *   IFsSearchService → IFsGitService
+ *   IFsSearchService → IFsGitService → IFsWatcher
  *
  * Expected dispose order (reverse):
- *   IFsGitService → IFsSearchService → IFsService → ITaskService →
- *   IMcpService → IToolService → IPromptService → IMessageService →
- *   ISessionService → IHarnessBridge → IWSGateway → IQuestionBroker →
- *   IApprovalBroker → IEventBus → ISessionClientsService →
+ *   IFsWatcher → IFsGitService → IFsSearchService → IFsService →
+ *   ITaskService → IMcpService → IToolService → IPromptService →
+ *   IMessageService → ISessionService → IHarnessBridge → IWSGateway →
+ *   IQuestionBroker → IApprovalBroker → IEventBus → ISessionClientsService →
  *   IConnectionRegistry → IRestGateway → ILogger
  *
  * Focused invariants:
@@ -43,6 +43,9 @@
  *     convention places the dispose first regardless).
  *   - IFsSearchService disposes BEFORE ISessionService (W11 / Chain 11).
  *   - IFsGitService disposes BEFORE ISessionService (W11 / Chain 12).
+ *   - IFsWatcher disposes BEFORE IFsGitService (W12 / Chain 14 — closes
+ *     every chokidar instance before fs-git's session-coupled state
+ *     tears down).
  */
 
 import { describe, expect, it } from 'vitest';
@@ -69,6 +72,7 @@ import { IConnectionRegistry } from '../src/services/connection-registry';
 import { IFsGitService } from '../src/services/fs-git';
 import { IFsSearchService } from '../src/services/fs-search';
 import { IFsService } from '../src/services/fs-service';
+import { IFsWatcher } from '../src/services/fs-watcher';
 import { ILogger } from '../src/services/logger';
 import { IRestGateway } from '../src/services/rest-gateway';
 import { ISessionClientsService } from '../src/services/session-clients';
@@ -83,8 +87,8 @@ function makeRecorder<T>(name: string, sink: string[]): T & IDisposable {
   } as T & IDisposable;
 }
 
-describe('Dispose order is reverse-of-construction (W5.1 closes W4 gap; W6.2 added ISessionService; W7 adds IMessageService + IPromptService; W9.1 adds IToolService + IMcpService; W9.2 adds ITaskService; W10 adds IFsService; W11 Chain 11 adds IFsSearchService; W11 Chain 12 adds IFsGitService)', () => {
-  it('records 18 services in exact reverse order', () => {
+describe('Dispose order is reverse-of-construction (W5.1 closes W4 gap; W6.2 added ISessionService; W7 adds IMessageService + IPromptService; W9.1 adds IToolService + IMcpService; W9.2 adds ITaskService; W10 adds IFsService; W11 Chain 11 adds IFsSearchService; W11 Chain 12 adds IFsGitService; W12 Chain 14 adds IFsWatcher)', () => {
+  it('records 19 services in exact reverse order', () => {
     const order: string[] = [];
 
     const services = new ServiceCollection(
@@ -106,6 +110,7 @@ describe('Dispose order is reverse-of-construction (W5.1 closes W4 gap; W6.2 add
       [IFsService, makeRecorder('IFsService', order)],
       [IFsSearchService, makeRecorder('IFsSearchService', order)],
       [IFsGitService, makeRecorder('IFsGitService', order)],
+      [IFsWatcher, makeRecorder('IFsWatcher', order)],
     );
     const ix = new InstantiationService(services);
 
@@ -129,11 +134,13 @@ describe('Dispose order is reverse-of-construction (W5.1 closes W4 gap; W6.2 add
       a.get(IFsService);
       a.get(IFsSearchService);
       a.get(IFsGitService);
+      a.get(IFsWatcher);
     });
 
     ix.dispose();
 
     expect(order).toEqual([
+      'IFsWatcher',
       'IFsGitService',
       'IFsSearchService',
       'IFsService',
@@ -355,5 +362,34 @@ describe('Dispose order is reverse-of-construction (W5.1 closes W4 gap; W6.2 add
     expect(order.indexOf('IFsGitService')).toBeLessThan(
       order.indexOf('IFsSearchService'),
     );
+  });
+
+  it('IFsWatcher disposes BEFORE IFsGitService AND BEFORE ISessionService (W12 / Chain 14)', () => {
+    const order: string[] = [];
+    const services = new ServiceCollection(
+      [ISessionService, makeRecorder('ISessionService', order)],
+      [IFsService, makeRecorder('IFsService', order)],
+      [IFsSearchService, makeRecorder('IFsSearchService', order)],
+      [IFsGitService, makeRecorder('IFsGitService', order)],
+      [IFsWatcher, makeRecorder('IFsWatcher', order)],
+    );
+    const ix = new InstantiationService(services);
+    ix.invokeFunction((a) => {
+      a.get(ISessionService);
+      a.get(IFsService);
+      a.get(IFsSearchService);
+      a.get(IFsGitService);
+      a.get(IFsWatcher);
+    });
+    ix.dispose();
+    // IFsWatcher constructed LAST → disposes FIRST.
+    expect(order.indexOf('IFsWatcher')).toBeLessThan(
+      order.indexOf('IFsGitService'),
+    );
+    expect(order.indexOf('IFsWatcher')).toBeLessThan(
+      order.indexOf('ISessionService'),
+    );
+    // And first in the array overall (LIFO).
+    expect(order[0]).toBe('IFsWatcher');
   });
 });

@@ -17,13 +17,17 @@ import {
   McpServiceImpl,
   MessageServiceImpl,
   PromptServiceImpl,
+  SessionNotFoundError,
   SessionServiceImpl,
   TaskServiceImpl,
   ToolServiceImpl,
   type HarnessBridgeOptions,
 } from '@moonshot-ai/services';
+import { ErrorCode } from '@moonshot-ai/protocol';
 import Fastify from 'fastify';
 import { ulid } from 'ulid';
+import { promises as fspPromises } from 'node:fs';
+import { sep as nodePathSep, relative as nodePathRelativeNative } from 'node:path';
 
 import { okEnvelope } from './envelope.js';
 import { installErrorHandler } from './error-handler.js';
@@ -51,6 +55,13 @@ import {
   FsSearchServiceImpl,
   IFsSearchService,
 } from './services/fs-search.js';
+import {
+  FsWatcherService,
+  IFsWatcher,
+  FsWatchLimitError,
+  createConnectionLookup,
+} from './services/fs-watcher.js';
+import { FsPathEscapesError, resolveSafePath } from './services/fs-path-safety.js';
 import { ILogger, PinoLogger } from './services/logger.js';
 import { DaemonQuestionBroker } from './services/question-broker.js';
 import { FastifyRestGateway, IRestGateway } from './services/rest-gateway.js';
@@ -422,6 +433,98 @@ export async function startDaemon(opts: DaemonStartOptions): Promise<RunningDaem
       services.set(IFsGitService, fsGitService);
       a.get(IFsGitService);
 
+      // W12 / Chain 14 — IFsWatcher. DAEMON-OWN. Wraps a per-session
+      // chokidar `FSWatcher`, coalesces events over 200ms windows,
+      // truncates at 500 raw events/window, and pushes targeted (NOT
+      // broadcast) `event.fs.changed` frames to the connections whose
+      // subscribed paths overlap the change.
+      //
+      // The watcher needs a `connection-lookup` for the targeted push;
+      // we use `IConnectionRegistry.get` bound. We also wire the
+      // `FsWatchHandler` adapter onto `IWSGateway` so any NEW WS
+      // connection captures it at construction — same pattern as W7.3's
+      // abort handler. EXISTING connections (during graceful
+      // restart-in-place) won't have an fs handler; production wires
+      // this before any client can connect.
+      //
+      // Construction order: AFTER IFsGitService. Reverse-dispose runs
+      // IFsWatcher FIRST (closes every chokidar instance), then
+      // IFsGitService, etc.
+      const registry = a.get(IConnectionRegistry);
+      const fsWatcher = ix.createInstance(
+        FsWatcherService,
+        a.get(ILogger),
+        createConnectionLookup((id) => registry.get(id)),
+        a.get(ISessionService),
+        {},
+      );
+      services.set(IFsWatcher, fsWatcher);
+      a.get(IFsWatcher);
+
+      // Build the WS adapter mapping `(sessionId, connId, wirePaths) →
+      // resolve cwd → resolveSafePath → IFsWatcher.addPaths/removePaths`.
+      // Errors map to wire ack codes:
+      //   - FsWatchLimitError  → 42902 fs.watch_limit_exceeded
+      //   - FsPathEscapesError → 41304 fs.path_escapes_session
+      //   - SessionNotFoundError → 40401 session.not_found
+      //   - other              → 50001 internal
+      const fsWatchHandler = {
+        async add(sessionId: string, connectionId: string, wirePaths: readonly string[]) {
+          try {
+            const session = await a.get(ISessionService).get(sessionId);
+            // `resolveSafePath` realpath's the cwd internally; we must use
+            // the SAME realpath here for the absolute→POSIX-relative
+            // conversion (macOS routes `/tmp` to `/private/tmp`, etc).
+            const realCwd = await fspPromises.realpath(session.metadata.cwd);
+            // Bind cwd so the watcher can map absolute → POSIX-relative on emit.
+            fsWatcher.bindSessionCwd(sessionId, realCwd);
+            const absPaths: string[] = [];
+            for (const p of wirePaths) {
+              const safe = await resolveSafePath(session.metadata.cwd, p);
+              absPaths.push(safe.absolute);
+            }
+            fsWatcher.addPaths(sessionId, connectionId, absPaths);
+            const watched = fsWatcher.watchedPaths(connectionId, sessionId);
+            // Convert absolute paths back to POSIX-relative for the wire.
+            const wire = watched.map((abs) => toPosixRelativeForCwd(realCwd, abs));
+            return {
+              ok: true as const,
+              watched_paths: wire,
+              current_count: fsWatcher.countForConnection(connectionId),
+            };
+          } catch (err) {
+            return mapFsWatchError(err);
+          }
+        },
+        async remove(sessionId: string, connectionId: string, wirePaths: readonly string[]) {
+          try {
+            const session = await a.get(ISessionService).get(sessionId);
+            const realCwd = await fspPromises.realpath(session.metadata.cwd);
+            const absPaths: string[] = [];
+            for (const p of wirePaths) {
+              // Path safety still applies — clients can't unwatch a path that
+              // escapes cwd (defensive; we'd reject the corresponding add too).
+              const safe = await resolveSafePath(session.metadata.cwd, p);
+              absPaths.push(safe.absolute);
+            }
+            fsWatcher.removePaths(sessionId, connectionId, absPaths);
+            const watched = fsWatcher.watchedPaths(connectionId, sessionId);
+            const wire = watched.map((abs) => toPosixRelativeForCwd(realCwd, abs));
+            return {
+              ok: true as const,
+              watched_paths: wire,
+              current_count: fsWatcher.countForConnection(connectionId),
+            };
+          } catch (err) {
+            return mapFsWatchError(err);
+          }
+        },
+        cleanupConnection(connectionId: string) {
+          fsWatcher.forgetConnection(connectionId);
+        },
+      };
+      wsGw.setFsWatchHandler(fsWatchHandler);
+
       return built;
     });
   } catch (err) {
@@ -508,5 +611,56 @@ export async function startDaemon(opts: DaemonStartOptions): Promise<RunningDaem
       //    daemon-fully-shut-down.
       lockHandle.release();
     },
+  };
+}
+
+/* -------------------------------------------------------------------------
+ * Helpers for the FsWatchHandler adapter (W12 / Chain 14)
+ * ----------------------------------------------------------------------- */
+
+/**
+ * Wire-path conversion for the `watched_paths` ack field. Same algorithm
+ * as `fs-path-safety.ts:toPosixRelative` but inlined here so the start.ts
+ * adapter doesn't import path-safety internals (the safety module's
+ * `toPosixRelative` is private). If a future iteration needs the helper
+ * in more places we can hoist it.
+ */
+function toPosixRelativeForCwd(cwd: string, abs: string): string {
+  if (abs === cwd) return '.';
+  const rel = nodePathRelativeNative(cwd, abs);
+  if (rel === '') return '.';
+  return rel.split(nodePathSep).join('/');
+}
+
+/**
+ * Translate watcher-layer errors into the wire `code` the WS ack carries.
+ */
+function mapFsWatchError(err: unknown):
+  | { ok: false; code: number; msg: string } {
+  if (err instanceof FsWatchLimitError) {
+    return {
+      ok: false,
+      code: ErrorCode.FS_WATCH_LIMIT_EXCEEDED,
+      msg: err.message,
+    };
+  }
+  if (err instanceof FsPathEscapesError) {
+    return {
+      ok: false,
+      code: ErrorCode.FS_PATH_ESCAPES_SESSION,
+      msg: err.message,
+    };
+  }
+  if (err instanceof SessionNotFoundError) {
+    return {
+      ok: false,
+      code: ErrorCode.SESSION_NOT_FOUND,
+      msg: 'session not found',
+    };
+  }
+  return {
+    ok: false,
+    code: ErrorCode.INTERNAL_ERROR,
+    msg: err instanceof Error ? err.message : 'fs watch error',
   };
 }

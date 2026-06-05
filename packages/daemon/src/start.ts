@@ -189,7 +189,12 @@ export async function startDaemon(opts: DaemonStartOptions): Promise<RunningDaem
   // then `IRestGateway.listen()`).
   const services = new ServiceCollection(
     [ILogger, new PinoLogger(pinoLogger)],
-    [IRestGateway, new FastifyRestGateway(app)],
+    // P2.2: RestGateway carries `app: FastifyLike` as the only ctor arg — a
+    // pure static dep. Switch from a pre-built instance to a descriptor with
+    // `app` as a static argument so the container drives construction. The
+    // FastifyLike instance is created above (Fastify needs the pino logger
+    // so it can't itself be DI-constructed); we hand it in as a static.
+    [IRestGateway, new SyncDescriptor(FastifyRestGateway, [app])],
   );
   const ix = new InstantiationService(services);
 
@@ -296,11 +301,14 @@ export async function startDaemon(opts: DaemonStartOptions): Promise<RunningDaem
       // [..., IConnectionRegistry, ISessionClientsService, IEventBus, ...]
       a.get(IConnectionRegistry);
 
-      // W5.2: register ISessionClientsService BEFORE IEventBus so the bus
+      // W5.2 / P2.2: register ISessionClientsService BEFORE IEventBus so the bus
       // can hold a reference to it for broadcast fan-out. SessionClients
       // disposes AFTER IEventBus (reverse-order) — by then the bus has
       // already stopped publishing, so dropping the subscriber index is safe.
-      services.set(ISessionClientsService, new SessionClientsService());
+      //
+      // P2.2 migration: descriptor-based registration; @ILogger gets
+      // auto-injected.
+      services.set(ISessionClientsService, new SyncDescriptor(SessionClientsService));
       a.get(ISessionClientsService);
 
       services.set(IEventBus, new DaemonEventBus(log, a.get(ISessionClientsService)));

@@ -24,6 +24,7 @@
 
 import { Disposable, createDecorator } from '@moonshot-ai/agent-core';
 
+import { ILogger } from './logger.js';
 import type { WsConnection } from '../ws/connection.js';
 
 export interface ISessionClientsService {
@@ -46,6 +47,17 @@ export const ISessionClientsService = createDecorator<ISessionClientsService>(
 
 export class SessionClientsService extends Disposable implements ISessionClientsService {
   private readonly _bySession = new Map<string, Set<WsConnection>>();
+
+  /**
+   * P2.2: `@ILogger` is auto-injected by the container. The service does
+   * not currently emit log lines (the subscription model is silent by
+   * design — broker/event-bus call sites do the logging) but the dep is
+   * declared so future diagnostic work doesn't need a ctor reshuffle.
+   */
+  constructor(@ILogger private readonly _logger: ILogger) {
+    super();
+    void this._logger;
+  }
 
   subscribe(connection: WsConnection, sessionId: string): void {
     let set = this._bySession.get(sessionId);

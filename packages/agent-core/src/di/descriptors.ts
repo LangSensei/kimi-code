@@ -26,3 +26,15 @@ export class SyncDescriptor<T> {
     public readonly supportsDelayedInstantiation: boolean = false,
   ) {}
 }
+
+/**
+ * `SyncDescriptor0<T>` is the no-static-args specialisation used by the
+ * `createInstance(descriptor)` overload at the type level so a zero-arg ctor
+ * descriptor type-checks with no extra rest args. Mirrors krow
+ * `descriptors.ts:13-17`.
+ */
+export class SyncDescriptor0<T> extends SyncDescriptor<T> {
+  constructor(ctor: new () => T) {
+    super(ctor, []);
+  }
+}

@@ -164,11 +164,25 @@ export class InstantiationService implements IInstantiationService {
   }
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  createInstance<T>(ctor: new (...args: any[]) => T, ...rest: any[]): T {
+  createInstance<T>(descriptor: SyncDescriptor<T>): T;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  createInstance<T>(ctor: new (...args: any[]) => T, ...rest: any[]): T;
+  // Implementation. Two-way overload: either a `SyncDescriptor` packaging
+  // ctor + static args (rest is appended after the static args) or a bare
+  // `ctor` plus rest args. Constructor-arg `@IFoo` injection still lands in
+  // P1.1 — this commit only widens the call shape.
+  createInstance<T>(
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    ctorOrDescriptor: SyncDescriptor<T> | (new (...args: any[]) => T),
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    ...rest: any[]
+  ): T {
     this._assertNotDisposed();
-    // W2.3: still no constructor-injection — pure `new ctor(...rest)`. The
-    // `@IFoo`-style ctor-arg decorator pipeline lands in a later phase.
-    return new ctor(...rest);
+    if (ctorOrDescriptor instanceof SyncDescriptor) {
+      const allArgs = [...ctorOrDescriptor.staticArguments, ...rest];
+      return new ctorOrDescriptor.ctor(...allArgs) as T;
+    }
+    return new ctorOrDescriptor(...rest);
   }
 
   /**

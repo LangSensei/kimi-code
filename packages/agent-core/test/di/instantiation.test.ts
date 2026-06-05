@@ -73,6 +73,34 @@ describe('InstantiationService (basic)', () => {
     expect(inst.b).toBe(7);
   });
 
+  it('createInstance(descriptor) unpacks ctor + staticArguments (P0.4)', () => {
+    class Foo {
+      constructor(
+        public readonly a: string,
+        public readonly b: string,
+      ) {}
+    }
+    const ix = new InstantiationService();
+    const inst = ix.createInstance(new SyncDescriptor(Foo, ['a', 'b']));
+    expect(inst).toBeInstanceOf(Foo);
+    expect(inst.a).toBe('a');
+    expect(inst.b).toBe('b');
+  });
+
+  it('createInstance(descriptor, ...rest) concatenates static prefix + rest (P0.4)', () => {
+    class Foo {
+      constructor(
+        public readonly a: string,
+        public readonly b: string,
+      ) {}
+    }
+    const ix = new InstantiationService();
+    // staticArguments=['a'], rest=['b'] → new Foo('a', 'b')
+    const inst = ix.createInstance(new SyncDescriptor(Foo, ['a']), 'b');
+    expect(inst.a).toBe('a');
+    expect(inst.b).toBe('b');
+  });
+
   it('eagerly constructs on first get (ctor side-effect runs during get)', () => {
     let ctorCount = 0;
     class CountingService {

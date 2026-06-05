@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { InstantiationType, SyncDescriptor } from '#/di/descriptors';
+import { InstantiationType, SyncDescriptor, SyncDescriptor0 } from '#/di/descriptors';
 
 class MyClass {
   constructor(
@@ -33,6 +33,18 @@ describe('SyncDescriptor', () => {
   it('accepts supportsDelayedInstantiation=true', () => {
     const d = new SyncDescriptor(MyClass, [], true);
     expect(d.supportsDelayedInstantiation).toBe(true);
+  });
+});
+
+describe('SyncDescriptor0 (P0.4)', () => {
+  it('is a SyncDescriptor with empty staticArguments', () => {
+    class Zero {
+      constructor() {}
+    }
+    const d = new SyncDescriptor0(Zero);
+    expect(d).toBeInstanceOf(SyncDescriptor);
+    expect(d.ctor).toBe(Zero);
+    expect(d.staticArguments).toEqual([]);
   });
 });
 

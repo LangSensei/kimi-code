@@ -7,13 +7,23 @@
  */
 
 export type {
-  IInstantiationService,
   ServiceIdentifier,
   ServicesAccessor,
   ServiceCollectionLike,
+  BrandedService,
+  GetLeadingNonServiceArgs,
 } from './instantiation';
-export { createDecorator } from './instantiation';
-export { InstantiationType, SyncDescriptor } from './descriptors';
+export {
+  createDecorator,
+  refineServiceDecorator,
+  // Re-export `IInstantiationService` as a regular export — this single
+  // binding carries BOTH the interface (type position) and the
+  // ServiceIdentifier value (value position) declared under the same name
+  // in `./instantiation.ts`, so consumers can write either `: IInstantiationService`
+  // or `accessor.get(IInstantiationService)`.
+  IInstantiationService,
+} from './instantiation';
+export { InstantiationType, SyncDescriptor, SyncDescriptor0 } from './descriptors';
 export { ServiceCollection } from './serviceCollection';
 export { InstantiationService } from './instantiationService';
 export { Disposable } from './lifecycle';

@@ -179,6 +179,8 @@ export interface ServicesAccessor {
  * implementation.
  */
 export interface IInstantiationService {
+  readonly _serviceBrand: undefined;
+
   invokeFunction<R>(fn: (accessor: ServicesAccessor) => R): R;
   /**
    * Construct a class via a `SyncDescriptor` packaging its ctor + static args.
@@ -207,6 +209,18 @@ export interface IInstantiationService {
   createChild(services: ServiceCollectionLike): IInstantiationService;
   dispose(): void;
 }
+
+/**
+ * Service identifier for the container itself. `IInstantiationService` is
+ * both a TypeScript interface and a runtime value (TS allows
+ * interface/value coexistence under the same name). With this in place any
+ * service ctor that adds `@IInstantiationService` to a parameter receives
+ * the live container — enabling factory and per-request-scope patterns. The
+ * container's own constructor stamps `this._services.set(IInstantiationService, this)`
+ * so child containers see their own slot, not the parent's.
+ */
+export const IInstantiationService: ServiceIdentifier<IInstantiationService> =
+  createDecorator<IInstantiationService>('IInstantiationService');
 
 /**
  * Structural alias to avoid a circular import with `./serviceCollection.ts`.

@@ -9,11 +9,12 @@
 
 import { SyncDescriptor } from './descriptors';
 import { CyclicDependencyError } from './errors';
-import type {
-  IInstantiationService,
-  ServiceCollectionLike,
-  ServiceIdentifier,
-  ServicesAccessor,
+import {
+  IInstantiationService as IInstantiationServiceDecorator,
+  type IInstantiationService,
+  type ServiceCollectionLike,
+  type ServiceIdentifier,
+  type ServicesAccessor,
 } from './instantiation';
 import type { IDisposable } from './lifecycle';
 import { ServiceCollection } from './serviceCollection';
@@ -113,6 +114,9 @@ export class Trace {
 // #endregion
 
 export class InstantiationService implements IInstantiationService {
+  /** Phantom brand so the class satisfies the `IInstantiationService` interface. */
+  declare readonly _serviceBrand: undefined;
+
   /** Parent container in the scope chain (root container has no parent). */
   protected readonly _parent: InstantiationService | null;
 
@@ -153,6 +157,12 @@ export class InstantiationService implements IInstantiationService {
     protected readonly _enableTracing: boolean = false,
   ) {
     this._parent = parent;
+    // Self-register so `@IInstantiationService`-decorated ctor params resolve
+    // to the live container that constructed them (krow / VSCode parity:
+    // `instantiationService.ts:110`). Each container — root and every child
+    // — stamps its OWN slot, so `child.invokeFunction(a => a.get(I)) === child`
+    // even when the parent already registered itself.
+    this.services.set(IInstantiationServiceDecorator, this);
   }
 
   invokeFunction<R>(fn: (accessor: ServicesAccessor) => R): R {

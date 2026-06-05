@@ -39,11 +39,11 @@ import type { Socket } from 'node:net';
 import { Disposable, createDecorator } from '@moonshot-ai/agent-core';
 import { WebSocketServer, type WebSocket } from 'ws';
 
-import type { IConnectionRegistry } from './connection-registry.js';
+import { IConnectionRegistry } from './connection-registry.js';
 import type { DaemonEventBus } from './event-bus.js';
-import type { ILogger } from './logger.js';
-import type { IRestGateway } from './rest-gateway.js';
-import type { ISessionClientsService } from './session-clients.js';
+import { ILogger } from './logger.js';
+import { IRestGateway } from './rest-gateway.js';
+import { ISessionClientsService } from './session-clients.js';
 import { WsConnection, type AbortHandler, type FsWatchHandler } from '../ws/connection.js';
 
 /** WS endpoint path. WS.md §1.1. */
@@ -92,12 +92,23 @@ export class WSGateway extends Disposable implements IWSGateway {
   private detached = false;
 
   constructor(
-    private readonly restGateway: IRestGateway,
-    private readonly registry: IConnectionRegistry,
-    private readonly sessionClients: ISessionClientsService,
+    // P2.3: VSCode-style ctor ordering — static-first, services-last with
+    // `@I*` decorators. `eventBus` is kept as a non-decorated concrete
+    // `DaemonEventBus` static dep because the consumer (`WsConnection`) needs
+    // the daemon-specific `BufferReplaySource` shape (`getBufferedSince`,
+    // `currentSeq`, `addObserver`) which the `IEventBus` interface from
+    // `@moonshot-ai/services` does NOT expose. Promoting `DaemonEventBus`
+    // to its own identifier is a deliberate followup (ROADMAP P2.3 note).
+    // `options` must follow `eventBus` (TS forbids a required param after an
+    // optional one); start.ts passes `opts.wsGatewayOptions ?? {}` explicitly,
+    // so we drop the inline default — the caller always supplies a concrete
+    // object.
     private readonly eventBus: DaemonEventBus,
-    private readonly logger: ILogger,
-    private readonly options: WSGatewayOptions = {},
+    private readonly options: WSGatewayOptions,
+    @IRestGateway private readonly restGateway: IRestGateway,
+    @IConnectionRegistry private readonly registry: IConnectionRegistry,
+    @ISessionClientsService private readonly sessionClients: ISessionClientsService,
+    @ILogger private readonly logger: ILogger,
   ) {
     super();
     this.wss = new WebSocketServer({ noServer: true });

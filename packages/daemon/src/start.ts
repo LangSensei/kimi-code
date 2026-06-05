@@ -323,18 +323,19 @@ export async function startDaemon(opts: DaemonStartOptions): Promise<RunningDaem
       a.get(IApprovalBroker);
       a.get(IQuestionBroker);
 
-      // W5.1: WSGateway constructed AFTER brokers but BEFORE HarnessBridge.
+      // W5.1 / P2.3: WSGateway constructed AFTER brokers but BEFORE HarnessBridge.
       // Reverse-dispose order then runs: Bridge → WSGateway (closes WS conns
       // via registry) → brokers → SessionClients → registry → RestGateway →
       // Logger. That's safe because brokers no longer have active sockets
       // to emit to.
+      //
+      // P2.3 migration: WSGateway ctor reordered to VSCode-style
+      // (eventBus, options, @IRestGateway, @IConnectionRegistry,
+      //  @ISessionClientsService, @ILogger). createInstance now only
+      // supplies the two static prefix args; the 4 @I services auto-inject.
       const wsGateway = ix.createInstance(
         WSGateway,
-        a.get(IRestGateway),
-        a.get(IConnectionRegistry),
-        a.get(ISessionClientsService),
         eventBus,
-        a.get(ILogger),
         opts.wsGatewayOptions ?? {},
       );
       services.set(IWSGateway, wsGateway);
